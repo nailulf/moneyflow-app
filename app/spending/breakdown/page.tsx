@@ -6,6 +6,7 @@ import { CashFlowBreakdown } from '@/components/CashFlowBreakdown'
 import { SpendingNavigation } from '@/components/features/navigation/TopNavigation'
 import { PageLayout, MainContent, TopContent, ContentWrapper, SideContent } from '@/components/PageLayout'
 import { useTransactions } from '@/contexts/TransactionContext'
+import { useTransactionsInBase } from '@/hooks/useTransactionsInBase'
 import { SpendingVsBudgetChart } from '@/components/MonthlySpendingChart'
 import { BudgetFilterBar } from '@/components/BudgetFilterBar'
 import { useBudgetSnapshot } from '@/hooks/useBudgetSnapshot'
@@ -64,7 +65,8 @@ export default function BudgetReportPage() {
     setTimeRange('monthly')
   }, [])
 
-  const { transactions } = useTransactions()
+  const { transactions: rawTransactions } = useTransactions()
+  const transactions = useTransactionsInBase(rawTransactions)
 
   // Filter transactions for the CashFlowBreakdown and income/expense cards
   const filteredTransactions = transactions.filter((transaction) => {

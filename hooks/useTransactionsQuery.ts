@@ -169,7 +169,7 @@ export function useTransactionMutations(userId: string) {
 
       if (!response.ok) {
         const error = await response.json()
-        throw new Error(error.message || 'Failed to create transaction')
+        throw new Error(error.details || error.message || 'Failed to create transaction')
       }
 
       return response.json()
@@ -203,7 +203,7 @@ export function useTransactionMutations(userId: string) {
 
       if (!response.ok) {
         const error = await response.json()
-        throw new Error(error.message || 'Failed to update transaction')
+        throw new Error(error.details || error.message || 'Failed to update transaction')
       }
 
       return response.json()

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
+import { withInvestmentFx } from '@/lib/investment-fx'
 import { calculateAccountBalanceAtDate } from '@/lib/net-worth-utils'
 import { getExchangeRate, SUPPORTED_CURRENCIES } from '@/lib/exchange-rate'
 import { sanitizeAccountPayload, sanitizeAccountUpdate } from '@/lib/account-payload'
@@ -39,7 +40,7 @@ export async function GET(request: NextRequest) {
 
     // If accountId is provided, fetch single account
     if (accountId) {
-      const { data: account, error } = await supabase
+      const { data: accountRow, error } = await supabase
         .from('accounts')
         .select('*')
         .eq('id', accountId)
@@ -51,6 +52,8 @@ export async function GET(request: NextRequest) {
         console.error('❌ Error fetching account:', error)
         return NextResponse.json({ error: 'Failed to fetch account' }, { status: 500 })
       }
+
+      const [account] = await withInvestmentFx(supabase, [accountRow])
 
       // If historical balance is requested
       if (includeHistory || asOfDate) {
@@ -96,7 +99,7 @@ export async function GET(request: NextRequest) {
       accountsQuery = accountsQuery.eq('type', type.toUpperCase())
     }
 
-    const { data: accounts, error } = await accountsQuery
+    const { data: accountRows, error } = await accountsQuery
       .order('is_default', { ascending: false })
       .order('created_at', { ascending: true })
 
@@ -104,6 +107,8 @@ export async function GET(request: NextRequest) {
       console.error('❌ Error fetching accounts:', error)
       return NextResponse.json({ error: 'Failed to fetch accounts' }, { status: 500 })
     }
+
+    const accounts = await withInvestmentFx(supabase, accountRows ?? [])
 
     // If historical balances are requested
     if (includeHistory || asOfDate) {

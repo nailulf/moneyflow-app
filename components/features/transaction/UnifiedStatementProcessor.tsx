@@ -539,7 +539,7 @@ export function UnifiedStatementProcessor({
 
       const dupCount = result.duplicateCount || result.summary?.duplicateCount || 0
       if (dupCount > 0) {
-        toast.warning(`Imported ${importedCount} transactions (${dupCount} marked as duplicates)`)
+        toast.warning(`Imported ${importedCount} transactions (${dupCount} already recorded, skipped)`)
       } else {
         toast.success(`Successfully imported ${importedCount} transactions`)
       }

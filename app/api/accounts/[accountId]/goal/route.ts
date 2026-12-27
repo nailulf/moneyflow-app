@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
+import { withInvestmentFx } from '@/lib/investment-fx'
 import { calculateGoalProgress } from '@/lib/goals/calculations'
 import { calculateAccountBalanceAtDate } from '@/lib/net-worth-utils'
 import { canHaveGoal } from '@/lib/goals/eligibility'
@@ -29,11 +30,12 @@ async function computeCurrentBalance(
     .order('id')
     .range(from, to))
   if (error) throw new Error(`Failed to compute account balance: ${error.message}`)
+  const [converted] = await withInvestmentFx(supabase, [account])
   return calculateAccountBalanceAtDate(
     txns || [],
     new Date(),
     account.type,
-    account.balance,
+    converted.balance,
     account.id,
     account.currency || 'IDR'
   )

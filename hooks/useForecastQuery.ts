@@ -1,5 +1,6 @@
 'use client'
 
+import { fetchRatesTo } from './useExchangeRates'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -70,7 +71,7 @@ async function fetchMonthlyCashflow(): Promise<CashflowResult> {
 
   const { data: transactions, error } = await fetchAllRows((from, to) => supabase
     .from('transactions')
-    .select('date, amount, type')
+    .select('date, amount, type, currency')
     .gte('date', startDate.toISOString().split('T')[0])
     .lte('date', now.toISOString().split('T')[0])
     .in('type', ['INCOME', 'EXPENSE'])
@@ -83,13 +84,15 @@ async function fetchMonthlyCashflow(): Promise<CashflowResult> {
     return { median: 0, monthsUsed: 0, annualIncome: 0, annualExpenses: 0 }
   }
 
+  const rates = await fetchRatesTo('IDR', transactions.map((t) => t.currency))
+
   // Aggregate by month
   const monthlyMap = new Map<string, { income: number; expenses: number; count: number }>()
   for (const t of transactions) {
     const d = new Date(t.date)
     const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
     const entry = monthlyMap.get(key) ?? { income: 0, expenses: 0, count: 0 }
-    const amount = Math.abs(t.amount)
+    const amount = Math.abs(t.amount) * (rates[t.currency] ?? 1)
     if (t.type === 'INCOME') entry.income += amount
     else if (t.type === 'EXPENSE') entry.expenses += amount
     entry.count++

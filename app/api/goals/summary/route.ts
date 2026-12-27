@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
+import { withInvestmentFx } from '@/lib/investment-fx'
 import { calculateGoalProgress } from '@/lib/goals/calculations'
 import { calculateAccountBalanceAtDate } from '@/lib/net-worth-utils'
 import { computeGoalWaterfall } from '@/lib/goals/waterfall'
@@ -76,8 +77,15 @@ export async function GET(request: NextRequest) {
     // Compute each account's live balance once (opening anchor + Σ transactions).
     const accountBalanceCache = new Map<string, number>()
     const accountMeta = new Map<string, JoinedAccount>()
+    const converted = new Map(
+      (await withInvestmentFx(
+        supabase,
+        (goalsWithAccounts || []).map((g) => g.accounts as unknown as JoinedAccount)
+      )).map((a) => [a.id, a])
+    )
     for (const item of goalsWithAccounts || []) {
-      const account = item.accounts as unknown as JoinedAccount
+      const joined = item.accounts as unknown as JoinedAccount
+      const account = converted.get(joined.id) ?? joined
       accountMeta.set(account.id, account)
       if (!accountBalanceCache.has(account.id)) {
         const accountTxns = (allUserTxns || []).filter(

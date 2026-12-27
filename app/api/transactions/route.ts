@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase-server'
 import { z } from 'zod'
-import { apiTransactionSchema } from '@/lib/validations'
+import {
+  apiTransactionSchema, isValidTransfer, issueMessages, newTransactionSchema, transactionUpdateSchema,
+} from '@/lib/validations'
+import { ownsReferences } from '@/lib/transaction-references'
+import { dateRange, matchDuplicates } from '@/lib/duplicate-transactions'
+import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { enforceRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
 
 // Validation schema matching TransactionReviewModal data and DB requirements
@@ -138,7 +143,8 @@ export async function POST(request: NextRequest) {
       }
 
       // Validate and sanitize each transaction
-      const validTransactions: Array<Record<string, unknown>> = []
+      const validTransactions: Array<z.infer<typeof TransactionSchema> & { created_at: string }> = []
+      const confirmedDuplicate: boolean[] = [] // ticked by the user despite the warning
       const errors = []
       const warnings: string[] = []
 
@@ -160,12 +166,13 @@ export async function POST(request: NextRequest) {
             user_id: user.id, // Enforce user_id from session
             created_at: new Date().toISOString()
           })
+          confirmedDuplicate.push(item.isDuplicate === true)
         } catch (validationError) {
           if (validationError instanceof z.ZodError) {
             errors.push({
               index,
               description: item.description || 'Unknown',
-              errors: (validationError as any).errors.map((e: any) => `${e.path.join('.')}: ${e.message}`)
+              errors: issueMessages(validationError)
             })
           } else {
              errors.push({
@@ -187,60 +194,39 @@ export async function POST(request: NextRequest) {
         }, { status: 400 })
       }
 
-      // ── Transaction-level duplicate detection ──
-      const normalizeText = (v?: string | null) => (v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
-      const normalizeDateStr = (v?: string | null) => {
-        if (!v) return ''
-        const d = new Date(v)
-        return isNaN(d.getTime()) ? String(v) : d.toISOString().slice(0, 10)
+      if (!(await ownsReferences(supabase, user.id, validTransactions))) {
+        return NextResponse.json({ error: 'Account or category not found' }, { status: 400 })
       }
-      const toKey = (date: string, amount: number, descriptor: string) => `${date}|${amount.toFixed(2)}|${descriptor}`
 
-      // Build date range from incoming transactions
-      const dates = validTransactions.map(t => normalizeDateStr(String(t.date || ''))).filter(Boolean).sort()
-      const minDate = dates[0]
-      const maxDate = dates[dates.length - 1]
-
-      // Collect unique account IDs to scope the dedup query
-      const accountIds = [...new Set(validTransactions.map(t => t.account_id).filter(Boolean))] as string[]
-
-      let duplicateCount = 0
-      if (minDate && maxDate && accountIds.length > 0) {
-        const { data: existing } = await supabase
+      // Skip what is already recorded, unless the user ticked it despite the warning.
+      const accountIds = [...new Set(validTransactions.map((t) => t.account_id))].filter((id): id is string => !!id)
+      const range = dateRange(validTransactions)
+      let matches: Array<string | null> = []
+      if (range && accountIds.length > 0) {
+        const { data: existing, error: existingError } = await fetchAllRows((from, to) => supabase
           .from('transactions')
           .select('id, date, amount, description, merchant, account_id')
           .eq('user_id', user.id)
           .in('account_id', accountIds)
-          .gte('date', minDate)
-          .lte('date', maxDate)
-
-        if (existing && existing.length > 0) {
-          const existingMap = new Map<string, string>()
-          for (const ex of existing) {
-            const key = toKey(normalizeDateStr(ex.date), Math.abs(Number(ex.amount)), normalizeText(ex.merchant || ex.description))
-            if (!existingMap.has(key)) existingMap.set(key, ex.id)
-          }
-
-          for (const tx of validTransactions) {
-            const key = toKey(normalizeDateStr(String(tx.date || '')), Number(tx.amount), normalizeText(String(tx.merchant || tx.description || '')))
-            const match = existingMap.get(key)
-            if (match) {
-              tx.is_duplicate = true
-              tx.duplicate_of = match
-              duplicateCount++
-            }
-          }
-        }
+          .gte('date', range.min)
+          .lte('date', range.max)
+          .order('id')
+          .range(from, to))
+        if (existingError) throw existingError
+        matches = matchDuplicates(existing, validTransactions)
       }
+      const toInsert = validTransactions
+        .map((t, i) => ({ ...t, is_duplicate: !!matches[i], duplicate_of: matches[i] ?? null }))
+        .filter((t, i) => !t.is_duplicate || confirmedDuplicate[i])
+      const duplicateCount = validTransactions.length - toInsert.length
 
       if (duplicateCount > 0) {
-        warnings.push(`${duplicateCount} transaction(s) detected as duplicates of existing records`)
+        warnings.push(`${duplicateCount} transaction(s) skipped as duplicates of existing records`)
       }
 
-      const { data, error } = await supabase
-        .from('transactions')
-        .insert(validTransactions)
-        .select()
+      const { data, error } = toInsert.length === 0
+        ? { data: [], error: null }
+        : await supabase.from('transactions').insert(toInsert).select()
 
       const duration = performance.now() - startTime
 
@@ -270,30 +256,19 @@ export async function POST(request: NextRequest) {
     }
 
     // Handle single insertion (existing logic)
-    const { user_id: bodyUserId, date, description, amount, type, category_id, account_id, to_account_id, merchant, currency, notes, tags, is_recurring, recurring_frequency, recurring_end_date } = body
-
-    if (!date || !description || !amount || !type) {
-      return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
+    const parsed = newTransactionSchema.safeParse({ ...body, user_id: user.id })
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Invalid transaction', details: issueMessages(parsed.error).join('; ') }, { status: 400 })
+    }
+    if (!(await ownsReferences(supabase, user.id, [parsed.data]))) {
+      return NextResponse.json({ error: 'Account or category not found' }, { status: 400 })
     }
 
     const { data, error } = await supabase
       .from('transactions')
       .insert({
-        user_id: user.id, // Enforce user_id from session
-        date,
-        description,
-        amount,
-        type,
-        category_id,
-        account_id,
-        to_account_id: type === 'TRANSFER' ? to_account_id : null,
-        merchant,
-        currency: currency || 'IDR',
-        notes,
-        tags,
-        is_recurring: is_recurring || false,
-        recurring_frequency,
-        recurring_end_date,
+        ...parsed.data,
+        to_account_id: parsed.data.type === 'TRANSFER' ? parsed.data.to_account_id : null,
         created_at: new Date().toISOString()
       })
       .select()
@@ -316,11 +291,7 @@ export async function POST(request: NextRequest) {
 export async function PUT(request: NextRequest) {
   try {
     const body = await request.json()
-    const { id, ...updates } = body
-    // Never let the client reassign ownership or protected columns via mass assignment.
-    delete updates.user_id
-    delete updates.id
-    delete updates.created_at
+    const { id, ...changes } = body
 
     if (!id) {
       return NextResponse.json({ error: 'Transaction ID is required' }, { status: 400 })
@@ -344,12 +315,30 @@ export async function PUT(request: NextRequest) {
     // Check ownership
     const { data: existingTransaction } = await supabase
         .from('transactions')
-        .select('user_id')
+        .select('user_id, type, account_id, to_account_id')
         .eq('id', id)
         .single()
     
     if (!existingTransaction || existingTransaction.user_id !== user.id) {
         return NextResponse.json({ error: 'Transaction not found or access denied' }, { status: 404 })
+    }
+
+    // The schema drops every column a client may not set (owner, audit fields, ...).
+    const parsed = transactionUpdateSchema.safeParse(changes)
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Invalid transaction', details: issueMessages(parsed.error).join('; ') }, { status: 400 })
+    }
+    const updates = parsed.data
+    if (updates.type !== undefined || updates.account_id !== undefined || updates.to_account_id !== undefined) {
+      const merged = { ...existingTransaction, ...updates }
+      if (merged.type !== 'TRANSFER') {
+        updates.to_account_id = null
+      } else if (!isValidTransfer(merged)) {
+        return NextResponse.json({ error: 'A transfer needs a different destination account' }, { status: 400 })
+      }
+    }
+    if (!(await ownsReferences(supabase, user.id, [updates]))) {
+      return NextResponse.json({ error: 'Account or category not found' }, { status: 400 })
     }
 
     const { data, error } = await supabase

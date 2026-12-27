@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { useTranslations } from 'next-intl'
+import { statedBalance } from '@/lib/liability'
 import { toast } from 'sonner'
 import { ArrowUp, ArrowDown, Info } from 'lucide-react'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/organisms/sheet'
@@ -16,12 +17,13 @@ interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
   accountId: string
+  accountType: string
   currentBalance: number
   currency: string
   onSaved: () => void
 }
 
-export function AdjustBalanceSheet({ open, onOpenChange, accountId, currentBalance, currency, onSaved }: Props) {
+export function AdjustBalanceSheet({ open, onOpenChange, accountId, accountType, currentBalance, currency, onSaved }: Props) {
   const t = useTranslations('accountDetail')
   // 0 represents an empty / untouched field (CurrencyInput renders 0 as blank). Setting a
   // balance to exactly 0 via adjustment isn't supported here — close the account instead.
@@ -29,7 +31,7 @@ export function AdjustBalanceSheet({ open, onOpenChange, accountId, currentBalan
   const [note, setNote] = useState('')
   const [saving, setSaving] = useState(false)
 
-  const diff = newBalance === 0 ? null : newBalance - currentBalance
+  const diff = newBalance === 0 ? null : statedBalance(accountType, newBalance) - currentBalance
   const hasChange = diff !== null && diff !== 0
 
   const reset = () => { setNewBalance(0); setNote('') }

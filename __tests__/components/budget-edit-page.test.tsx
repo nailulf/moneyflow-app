@@ -17,6 +17,7 @@ jest.mock('next-intl', () => ({
   useLocale: () => 'en',
 }))
 jest.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', email: 'x', user_metadata: {} } }) }))
+jest.mock('@/hooks/useExchangeRates', () => ({ useExchangeRates: () => ({ data: {} }) }))
 jest.mock('@/contexts/TransactionContext', () => ({ useTransactions: () => ({ transactions: [], loading: false }) }))
 const updateBudgetPlan = jest.fn()
 const plan = {

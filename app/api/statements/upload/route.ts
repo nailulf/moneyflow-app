@@ -1,3 +1,6 @@
+import { findImportedStatement } from '@/lib/statement-lookup';
+import { dateRange, matchDuplicates } from '@/lib/duplicate-transactions';
+import { fetchAllRows } from '@/lib/supabase/fetch-all';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase-server';
 
@@ -63,23 +66,13 @@ export async function POST(request: NextRequest) {
       const checksum = metadata?.file?.checksum;
 
       if (checksum) {
-        const { data: existingChecksum, error: checksumError } = await supabase
-          .from('statements')
-          .select('id, file_name')
-          .eq('user_id', userId)
-          .eq('file_checksum', checksum)
-          .maybeSingle();
-
-        if (checksumError) {
-          console.error('Error checking checksum duplicates:', checksumError);
-        }
-
-        if (existingChecksum) {
+        const duplicateStatementId = await findImportedStatement(supabase, userId, checksum);
+        if (duplicateStatementId) {
           return NextResponse.json({
             success: false,
             error: 'Duplicate statement detected',
             isDuplicate: true,
-            duplicateStatementId: existingChecksum.id,
+            duplicateStatementId,
             message: 'This statement has already been uploaded'
           }, { status: 409 });
         }
@@ -120,57 +113,26 @@ export async function POST(request: NextRequest) {
 
       let duplicates: Array<{ transactionIndex: number; duplicateOfId: string; reason: string; confidence: number }> = [];
 
-      if (accountId) {
-        const dates = normalizedTransactions
-          .map((t: any) => normalizeDate(t.postingDate || t.date))
-          .filter(Boolean)
-          .sort();
+      const range = dateRange(normalizedTransactions);
+      if (accountId && range) {
+        const { data: existing, error: existingError } = await fetchAllRows((from, to) => supabase
+          .from('transactions')
+          .select('id, date, amount, description, merchant')
+          .eq('user_id', userId)
+          .eq('account_id', accountId)
+          .gte('date', range.min)
+          .lte('date', range.max)
+          .order('id')
+          .range(from, to));
+        if (existingError) console.error('Error checking for duplicate transactions:', existingError);
 
-        if (dates.length > 0) {
-          const minDate = dates[0];
-          const maxDate = dates[dates.length - 1];
-
-          const { data: existingTransactions, error: existingError } = await supabase
-            .from('transactions')
-            .select('id, date, amount, description, merchant')
-            .eq('user_id', userId)
-            .eq('account_id', accountId)
-            .gte('date', minDate)
-            .lte('date', maxDate);
-
-          if (existingError) {
-            console.error('Error checking for duplicate transactions:', existingError);
-          }
-
-          const existingMap = new Map<string, { id: string }>();
-          (existingTransactions || []).forEach((existing: any) => {
-            const existingDate = normalizeDate(existing.date);
-            const descriptor = normalizeText(existing.merchant || existing.description);
-            const key = toKey(existingDate, Math.abs(Number(existing.amount)), descriptor);
-            if (!existingMap.has(key)) {
-              existingMap.set(key, { id: existing.id });
-            }
-          });
-
-          normalizedTransactions.forEach((transaction: any, index: number) => {
-            const descriptor = normalizeText(transaction.merchant || transaction.description);
-            const transactionDate = normalizeDate(transaction.postingDate || transaction.date);
-            const key = toKey(transactionDate, Math.abs(Number(transaction.amount)), descriptor);
-            const match = existingMap.get(key);
-            if (match) {
-              transaction.isDuplicate = true;
-              transaction.duplicateReason = 'Same date, amount, and merchant/description';
-              duplicates.push({
-                transactionIndex: index,
-                duplicateOfId: match.id,
-                reason: transaction.duplicateReason,
-                confidence: 0.9
-              });
-            } else {
-              transaction.isDuplicate = false;
-            }
-          });
-        }
+        matchDuplicates(existing ?? [], normalizedTransactions).forEach((duplicateOfId, index) => {
+          const transaction = normalizedTransactions[index];
+          transaction.isDuplicate = !!duplicateOfId;
+          if (!duplicateOfId) return;
+          transaction.duplicateReason = 'Same date, amount, and merchant/description';
+          duplicates.push({ transactionIndex: index, duplicateOfId, reason: transaction.duplicateReason, confidence: 0.9 });
+        });
       }
 
       const previewTransactions = normalizedTransactions.map((t: any) => ({

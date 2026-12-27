@@ -8,6 +8,7 @@ import { toast } from 'sonner'
 
 import { useAuth } from '@/contexts/AuthContext'
 import { useTransactions } from '@/contexts/TransactionContext'
+import { useTransactionsInBase } from '@/hooks/useTransactionsInBase'
 
 import { getBudgetPlan, updateBudgetPlan, getAvailableCategories } from '@/lib/api/budget-plans'
 import { suggestedAmounts, planDiff, annualizedIncome } from '@/lib/budget-screen-utils'
@@ -62,7 +63,8 @@ export default function BudgetEditPage() {
     | 'yearly'
 
   const { user } = useAuth()
-  const { transactions } = useTransactions()
+  const { transactions: rawTransactions } = useTransactions()
+  const transactions = useTransactionsInBase(rawTransactions)
 
   const [now] = useState(() => new Date())
 

@@ -48,7 +48,7 @@ export async function convertWithEmail(
     merged = true
   }
 
-  try { await finalizeOnboarding(draft) } catch { /* surfaced by caller retry */ }
+  try { await finalizeOnboarding(draft, { merge: merged }) } catch { /* surfaced by caller retry */ }
   // Mark onboarding complete so the funnel doesn't re-trigger — best-effort.
   try { await advanceOnboarding('completed') } catch {}
 

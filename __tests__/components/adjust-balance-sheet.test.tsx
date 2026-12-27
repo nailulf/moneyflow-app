@@ -10,7 +10,7 @@ beforeEach(() => {
 
 it('previews the delta and posts the new balance', async () => {
   const onSaved = jest.fn()
-  render(<AdjustBalanceSheet open onOpenChange={() => {}} accountId="acc-1" currentBalance={45200000} currency="IDR" onSaved={onSaved} />)
+  render(<AdjustBalanceSheet open onOpenChange={() => {}} accountId="acc-1" accountType="BANK" currentBalance={45200000} currency="IDR" onSaved={onSaved} />)
 
   fireEvent.change(screen.getByLabelText('adjustDialog.newBalance'), { target: { value: '47000000' } })
   // preview shows the +1.800.000 delta (formatted amount injected via t-mock).
@@ -30,6 +30,14 @@ it('previews the delta and posts the new balance', async () => {
 })
 
 it('disables save when there is no change', () => {
-  render(<AdjustBalanceSheet open onOpenChange={() => {}} accountId="acc-1" currentBalance={100} currency="IDR" onSaved={() => {}} />)
+  render(<AdjustBalanceSheet open onOpenChange={() => {}} accountId="acc-1" accountType="BANK" currentBalance={100} currency="IDR" onSaved={() => {}} />)
   expect(screen.getByRole('button', { name: 'adjustDialog.save' })).toBeDisabled()
+})
+
+it('previews a debt typed as a positive number as money owed', () => {
+  render(<AdjustBalanceSheet open onOpenChange={() => {}} accountId="acc-1" accountType="CREDIT_CARD" currentBalance={-100} currency="IDR" onSaved={() => {}} />)
+  fireEvent.change(screen.getByLabelText(/adjustDialog.newBalance|new balance/i), { target: { value: '80' } })
+  // From 100 owed to 80 owed is +20, not +180.
+  expect(document.body.textContent).toMatch(/20/)
+  expect(document.body.textContent).not.toMatch(/180/)
 })

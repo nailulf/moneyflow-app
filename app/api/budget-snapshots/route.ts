@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { ratesTo } from '@/lib/exchange-rate'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { createServerComponentClient } from '@/lib/supabase'
 import { syncSnapshotWithPlan } from '@/lib/budget-snapshot-sync'
@@ -321,7 +322,7 @@ export async function GET(request: NextRequest) {
 
       const { data: transactions, error: txError } = await fetchAllRows((from, to) => supabase
         .from('transactions')
-        .select('category_id, amount')
+        .select('category_id, amount, currency')
         .eq('user_id', userId)
         .eq('type', 'EXPENSE')
         .in('category_id', categoryIds)
@@ -336,10 +337,11 @@ export async function GET(request: NextRequest) {
       }
 
       if (transactions) {
+        const toBudget = await ratesTo(snapshot.currency || 'IDR', transactions.map((t) => t.currency))
         for (const t of transactions) {
           const catId = t.category_id
           if (catId) {
-            spendingByCategory[catId] = (spendingByCategory[catId] || 0) + Math.abs(t.amount)
+            spendingByCategory[catId] = (spendingByCategory[catId] || 0) + Math.abs(t.amount) * toBudget(t.currency)
           }
         }
       }

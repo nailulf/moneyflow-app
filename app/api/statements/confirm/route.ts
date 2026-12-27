@@ -2,23 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase-server';
 import { ParsedTransaction } from '@/lib/bank-parsers/types';
 import { z } from 'zod';
-import { apiTransactionSchema } from '@/lib/validations';
-
-const normalizeText = (value?: string | null) =>
-  (value || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-
-const normalizeDate = (value?: string | null) => {
-  if (!value) return '';
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value;
-  return parsed.toISOString().slice(0, 10);
-};
-
-const toKey = (date: string, amount: number, descriptor: string) =>
-  `${date}|${amount.toFixed(2)}|${descriptor}`;
+import { apiTransactionSchema, issueMessages } from '@/lib/validations';
+import { findImportedStatement } from '@/lib/statement-lookup';
+import { ownsReferences } from '@/lib/transaction-references';
+import { dateRange, matchDuplicates } from '@/lib/duplicate-transactions';
+import { fetchAllRows } from '@/lib/supabase/fetch-all';
 
 /** Net total: stored amounts are magnitudes, so apply the direction from `type`. */
 const sumSigned = (sum: number, t: { amount: number; type: string }) =>
@@ -85,23 +73,13 @@ export async function POST(request: NextRequest) {
 
     try {
       if (file.checksum) {
-        const { data: existingStatement, error: existingError } = await supabase
-          .from('statements')
-          .select('id, file_name, created_at')
-          .eq('user_id', userId)
-          .eq('file_checksum', file.checksum)
-          .maybeSingle();
-
-        if (existingError) {
-          console.error('Error checking statement checksum:', existingError);
-        }
-
-        if (existingStatement) {
+        const duplicateStatementId = await findImportedStatement(supabase, userId, file.checksum);
+        if (duplicateStatementId) {
           return NextResponse.json({
             success: false,
             error: 'Duplicate statement detected',
             isDuplicate: true,
-            duplicateStatementId: existingStatement.id,
+            duplicateStatementId,
             message: 'This statement has already been uploaded'
           }, { status: 409 });
         }
@@ -157,8 +135,16 @@ export async function POST(request: NextRequest) {
         }, { status: 500 });
       }
 
+      // Undo a partial import. Transactions go first: deleting the statement only
+      // unlinks them, and earlier batches would stay in the ledger.
+      const discardImport = async () => {
+        await supabase.from('transactions').delete().eq('statement_id', statement.id);
+        await supabase.from('statements').delete().eq('id', statement.id);
+      };
+
       // Validate and prepare transaction records
-      const validTransactions = [];
+      const validTransactions: Array<z.infer<typeof apiTransactionSchema> & Record<string, unknown>> = [];
+      const confirmedDuplicate: boolean[] = []; // ticked by the user despite the warning
       const validationErrors = [];
       const transactionWarnings: string[] = [];
 
@@ -188,17 +174,19 @@ export async function POST(request: NextRequest) {
           validTransactions.push({
             ...parsed,
             statement_id: statement.id, // Link to statement
+            account_id: parsed.account_id ?? accountId ?? null,
             posting_date: item.postingDate || parsed.date, // Preserve posting date if available
             raw_data: item.rawData, // Preserve raw data
             created_at: new Date().toISOString()
           });
+          confirmedDuplicate.push(item.isDuplicate === true);
 
         } catch (validationError) {
           if (validationError instanceof z.ZodError) {
             validationErrors.push({
               index,
               description: item.description || 'Unknown',
-              errors: (validationError as any).errors.map((e: any) => `${e.path.join('.')}: ${e.message}`)
+              errors: issueMessages(validationError)
             });
           } else {
              validationErrors.push({
@@ -213,8 +201,7 @@ export async function POST(request: NextRequest) {
       // Alternatively, we could filter out bad ones, but user wants "complete synchronization".
       if (validationErrors.length > 0) {
         console.error('[Statement Confirm] Validation failed for some items:', validationErrors);
-        // Clean up the statement we just created
-        await supabase.from('statements').delete().eq('id', statement.id);
+        await discardImport();
         
         return NextResponse.json({ 
           error: 'Validation failed for some transactions', 
@@ -223,57 +210,44 @@ export async function POST(request: NextRequest) {
         }, { status: 400 });
       }
 
-      if (accountId) {
-        const dates = validTransactions
-          .map((t: any) => normalizeDate(t.posting_date || t.date))
-          .filter(Boolean)
-          .sort();
-
-        if (dates.length > 0) {
-          const minDate = dates[0];
-          const maxDate = dates[dates.length - 1];
-
-          const { data: existingTransactions, error: existingError } = await supabase
-            .from('transactions')
-            .select('id, date, amount, description, merchant')
-            .eq('user_id', userId)
-            .eq('account_id', accountId)
-            .gte('date', minDate)
-            .lte('date', maxDate);
-
-          if (existingError) {
-            console.error('Error checking for duplicate transactions:', existingError);
-          }
-
-          const existingMap = new Map<string, { id: string }>();
-          (existingTransactions || []).forEach((existing: any) => {
-            const existingDate = normalizeDate(existing.date);
-            const descriptor = normalizeText(existing.merchant || existing.description);
-            const key = toKey(existingDate, Math.abs(Number(existing.amount)), descriptor);
-            if (!existingMap.has(key)) {
-              existingMap.set(key, { id: existing.id });
-            }
-          });
-
-          validTransactions.forEach((transaction: any) => {
-            const descriptor = normalizeText(transaction.merchant || transaction.description);
-            const transactionDate = normalizeDate(transaction.posting_date || transaction.date);
-            const key = toKey(transactionDate, Number(transaction.amount), descriptor);
-            const match = existingMap.get(key);
-            if (match) {
-              transaction.is_duplicate = true;
-              transaction.duplicate_of = match.id;
-            }
-          });
-        }
+      if (!(await ownsReferences(supabase, userId, validTransactions))) {
+        await discardImport();
+        return NextResponse.json({ error: 'Account or category not found' }, { status: 400 });
       }
+
+      // Skip what is already recorded, unless the user ticked it despite the warning.
+      const range = dateRange(validTransactions);
+      let matches: Array<string | null> = [];
+      if (accountId && range) {
+        const { data: existing, error: existingError } = await fetchAllRows((from, to) => supabase
+          .from('transactions')
+          .select('id, date, amount, description, merchant, account_id')
+          .eq('user_id', userId)
+          .eq('account_id', accountId)
+          .gte('date', range.min)
+          .lte('date', range.max)
+          .order('id')
+          .range(from, to));
+        if (existingError) {
+          console.error('Error checking for duplicate transactions:', existingError);
+          await discardImport();
+          return NextResponse.json({ error: 'Failed to check for duplicates' }, { status: 500 });
+        }
+        matches = matchDuplicates(existing, validTransactions);
+      }
+      const toInsert = validTransactions
+        .map((t, i) => ({ ...t, is_duplicate: !!matches[i], duplicate_of: matches[i] ?? null }))
+        .filter((t, i) => !t.is_duplicate || confirmedDuplicate[i]);
+      const duplicateCount = validTransactions.length - toInsert.length;
+      // Nothing new: don't keep an empty statement that would block a later retry.
+      if (toInsert.length === 0) await discardImport();
 
       // Insert transactions in batches
       const batchSize = 100;
       const insertedTransactions: Array<{ amount: number; type: string }> = [];
       
-      for (let i = 0; i < validTransactions.length; i += batchSize) {
-        const batch = validTransactions.slice(i, i + batchSize);
+      for (let i = 0; i < toInsert.length; i += batchSize) {
+        const batch = toInsert.slice(i, i + batchSize);
         
         const { data: batchResult, error: batchError } = await supabase
           .from('transactions')
@@ -282,8 +256,7 @@ export async function POST(request: NextRequest) {
 
         if (batchError) {
           console.error('Error inserting transaction batch:', batchError);
-          // Rollback by deleting the statement
-          await supabase.from('statements').delete().eq('id', statement.id);
+          await discardImport();
           
           return NextResponse.json({
             error: 'Failed to insert transactions',
@@ -322,7 +295,8 @@ export async function POST(request: NextRequest) {
           totalTransactions: insertedTransactions.length,
           totalAmount: insertedTransactions.reduce(sumSigned, 0),
           incomeCount: insertedTransactions.filter((t) => t.type === 'INCOME').length,
-          expenseCount: insertedTransactions.filter((t) => t.type === 'EXPENSE').length
+          expenseCount: insertedTransactions.filter((t) => t.type === 'EXPENSE').length,
+          duplicateCount
         },
         performance: {
           durationMs: duration,

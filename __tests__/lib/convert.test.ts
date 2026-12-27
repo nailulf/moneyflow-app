@@ -31,7 +31,7 @@ describe('convertWithEmail', () => {
       { emailRedirectTo: expect.stringContaining('/auth/callback') },
     )
     expect(r).toEqual({ merged: false, pendingVerification: true })
-    expect(finalizeOnboarding).toHaveBeenCalledWith(DRAFT)
+    expect(finalizeOnboarding).toHaveBeenCalledWith(DRAFT, { merge: false })
     expect(advanceOnboarding).toHaveBeenCalledWith('completed')
   })
 

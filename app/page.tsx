@@ -8,6 +8,7 @@ import { FinancialGoalsSection } from '@/components/features/goals'
 import { BudgetStatus } from '@/components/BudgetStatus'
 import { useBudgetSnapshot } from '@/hooks/useBudgetSnapshot'
 import { useTransactions } from '@/contexts/TransactionContext'
+import { useTransactionsInBase } from '@/hooks/useTransactionsInBase'
 import { MobileHome } from '@/components/features/home/MobileHome'
 
 export default function Home() {
@@ -22,7 +23,8 @@ export default function Home() {
     error,
   } = useBudgetSnapshot('monthly', currentYear, currentMonth)
 
-  const { transactions } = useTransactions()
+  const { transactions: rawTransactions } = useTransactions()
+  const transactions = useTransactionsInBase(rawTransactions)
 
   // Filter transactions for current month
   const currentMonthTransactions = useMemo(() => {

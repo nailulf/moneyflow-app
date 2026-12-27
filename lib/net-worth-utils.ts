@@ -42,30 +42,15 @@ export interface AccountCategory {
   color: string
 }
 
-const LIABILITY_ACCOUNT_TYPES = new Set(['CREDIT_CARD', 'MORTGAGE'])
-
 function getAccountBalance(account: AccountWithBalance): number {
   // Prefer the base-currency-converted balance for net worth math.
   // Fall back to currentBalance (raw) if no conversion is available.
   return account.currentBalanceInBase ?? account.currentBalance ?? account.balance ?? 0
 }
 
-function isLiabilityAccount(account: AccountWithBalance): boolean {
-  return LIABILITY_ACCOUNT_TYPES.has(account.type) || getAccountBalance(account) < 0
-}
-
-/**
- * Calculate the net worth from account balances
- * Credit cards and liabilities reduce net worth, assets increase it
- */
+/** Net worth is a signed sum: debts carry a negative balance (see lib/liability.ts). */
 export function calculateNetWorth(accounts: AccountWithBalance[]): number {
-  return accounts.reduce((total, account) => {
-    const balance = getAccountBalance(account)
-    if (isLiabilityAccount(account)) {
-      return total - Math.abs(balance)
-    }
-    return total + balance
-  }, 0)
+  return accounts.reduce((total, account) => total + getAccountBalance(account), 0)
 }
 
 /**
@@ -252,7 +237,7 @@ export function categorizeAccounts(accounts: AccountWithBalance[]): AccountCateg
   // Credit cards (liabilities)
   if (accountGroups.CREDIT_CARD.length > 0) {
     const totalRaw = accountGroups.CREDIT_CARD.reduce((sum, acc) => sum + getAccountBalance(acc), 0)
-    const total = -Math.abs(totalRaw)
+    const total = totalRaw
     categories.push({
       name: 'Credit Cards',
       accounts: accountGroups.CREDIT_CARD,
@@ -265,7 +250,7 @@ export function categorizeAccounts(accounts: AccountWithBalance[]): AccountCateg
   // Mortgage / KPR (liabilities)
   if (accountGroups.MORTGAGE.length > 0) {
     const totalRaw = accountGroups.MORTGAGE.reduce((sum, acc) => sum + getAccountBalance(acc), 0)
-    const total = -Math.abs(totalRaw)
+    const total = totalRaw
     categories.push({
       name: 'Mortgage / KPR',
       accounts: accountGroups.MORTGAGE,
