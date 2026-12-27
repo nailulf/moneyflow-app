@@ -1,11 +1,8 @@
+const updateUser = jest.fn()
 const signInWithPassword = jest.fn()
-const signOut = jest.fn().mockResolvedValue(undefined)
-const linkIdentity = jest.fn()
 jest.mock('@/lib/supabase/client', () => ({
-  createClient: () => ({ auth: { signInWithPassword, signOut, linkIdentity } }),
+  createClient: () => ({ auth: { updateUser, signInWithPassword } }),
 }))
-const fetchMock = jest.fn()
-global.fetch = ((...a: unknown[]) => fetchMock(...a)) as never
 
 const advanceOnboarding = jest.fn().mockResolvedValue(undefined)
 const finalizeOnboarding = jest.fn().mockResolvedValue(undefined)
@@ -14,55 +11,51 @@ jest.mock('@/lib/api/onboarding-funnel', () => ({
   finalizeOnboarding: (...a: unknown[]) => finalizeOnboarding(...a),
 }))
 
-import { convertWithEmail } from '@/lib/onboarding/convert'
+import { convertWithEmail, resendConfirmation } from '@/lib/onboarding/convert'
 
 const DRAFT = { allocations: [], period: 'monthly' as const }
-
-/** Minimal Response-like stub for the /api/onboarding/convert fetch. */
-const apiResponse = (status: number, body: unknown = {}) => ({
-  ok: status >= 200 && status < 300,
-  status,
-  json: async () => body,
-})
 
 describe('convertWithEmail', () => {
   beforeEach(() => jest.clearAllMocks())
 
-  it('creates a real confirmed account server-side, signs in fresh, and finalizes (no merge, no verify)', async () => {
-    fetchMock.mockResolvedValue(apiResponse(200, { success: true }))
-    signInWithPassword.mockResolvedValue({ data: { user: { id: 'same' } }, error: null })
+  it('leaves the email pending until its owner confirms it, and keeps the draft', async () => {
+    updateUser.mockResolvedValue({
+      data: { user: { id: 'same', email: '', new_email: 'new@x.com', is_anonymous: true } },
+      error: null,
+    })
 
     const r = await convertWithEmail('new@x.com', 'pw12345', DRAFT)
 
-    expect(fetchMock).toHaveBeenCalledWith(
-      '/api/onboarding/convert',
-      expect.objectContaining({ method: 'POST' }),
+    expect(updateUser).toHaveBeenCalledWith(
+      { email: 'new@x.com', password: 'pw12345' },
+      { emailRedirectTo: expect.stringContaining('/auth/callback') },
     )
-    expect(signOut).toHaveBeenCalledWith({ scope: 'local' })
-    expect(signInWithPassword).toHaveBeenCalledWith({ email: 'new@x.com', password: 'pw12345' })
-    expect(finalizeOnboarding).toHaveBeenCalledTimes(1)
+    expect(r).toEqual({ merged: false, pendingVerification: true })
     expect(finalizeOnboarding).toHaveBeenCalledWith(DRAFT)
     expect(advanceOnboarding).toHaveBeenCalledWith('completed')
-    expect(r.merged).toBe(false)
-    expect(r.pendingVerification).toBe(false)
+  })
+
+  it('skips the verify step when the project does not require confirmation', async () => {
+    updateUser.mockResolvedValue({ data: { user: { id: 'same', email: 'new@x.com' } }, error: null })
+    expect(await convertWithEmail('new@x.com', 'pw12345', DRAFT)).toEqual({
+      merged: false,
+      pendingVerification: false,
+    })
   })
 
   it('on conflict (email taken), signs into the existing account and merges the draft', async () => {
-    fetchMock.mockResolvedValue(apiResponse(409, { error: 'An account with this email already exists.' }))
+    updateUser.mockResolvedValue({ data: { user: null }, error: { code: 'email_exists', message: 'taken' } })
     signInWithPassword.mockResolvedValue({ data: { user: { id: 'existing' } }, error: null })
 
     const r = await convertWithEmail('taken@x.com', 'pw12345', DRAFT)
 
     expect(signInWithPassword).toHaveBeenCalledWith({ email: 'taken@x.com', password: 'pw12345' })
     expect(finalizeOnboarding).toHaveBeenCalledTimes(1)
-    expect(finalizeOnboarding).toHaveBeenCalledWith(DRAFT)
-    expect(advanceOnboarding).toHaveBeenCalledWith('completed')
-    expect(r.merged).toBe(true)
+    expect(r).toEqual({ merged: true, pendingVerification: false })
   })
 
-  it('throws the server message when conversion fails and the merge sign-in also fails', async () => {
-    fetchMock.mockResolvedValue(apiResponse(409, { error: 'An account with this email already exists.' }))
-    // Email is taken but the supplied password doesn't match → sign-in fails.
+  it('does not touch the existing account when the password is wrong', async () => {
+    updateUser.mockResolvedValue({ data: { user: null }, error: { code: 'email_exists', message: 'taken' } })
     signInWithPassword.mockResolvedValue({ data: null, error: { message: 'Invalid login credentials' } })
 
     await expect(convertWithEmail('taken@x.com', 'wrongpw', DRAFT)).rejects.toThrow(
@@ -70,4 +63,22 @@ describe('convertWithEmail', () => {
     )
     expect(finalizeOnboarding).not.toHaveBeenCalled()
   })
+
+  it('surfaces other failures (e.g. email rate limit) without trying to sign in', async () => {
+    updateUser.mockResolvedValue({
+      data: { user: null },
+      error: { code: 'over_email_send_rate_limit', message: 'email rate limit exceeded' },
+    })
+    await expect(convertWithEmail('new@x.com', 'pw12345', DRAFT)).rejects.toThrow('email rate limit exceeded')
+    expect(signInWithPassword).not.toHaveBeenCalled()
+  })
+})
+
+it('resendConfirmation re-requests the email change (auth.resend sends guests nothing)', async () => {
+  updateUser.mockResolvedValue({ data: {}, error: null })
+  expect(await resendConfirmation('new@x.com')).toBe(true)
+  expect(updateUser).toHaveBeenLastCalledWith(
+    { email: 'new@x.com' },
+    { emailRedirectTo: expect.stringContaining('/auth/callback') },
+  )
 })

@@ -20,6 +20,10 @@ const normalizeDate = (value?: string | null) => {
 const toKey = (date: string, amount: number, descriptor: string) =>
   `${date}|${amount.toFixed(2)}|${descriptor}`;
 
+/** Net total: stored amounts are magnitudes, so apply the direction from `type`. */
+const sumSigned = (sum: number, t: { amount: number; type: string }) =>
+  sum + (t.type === 'EXPENSE' ? -Math.abs(t.amount) : Math.abs(t.amount));
+
 interface ConfirmStatementRequest {
   userId: string;
   accountId?: string;
@@ -245,7 +249,7 @@ export async function POST(request: NextRequest) {
           (existingTransactions || []).forEach((existing: any) => {
             const existingDate = normalizeDate(existing.date);
             const descriptor = normalizeText(existing.merchant || existing.description);
-            const key = toKey(existingDate, Number(existing.amount), descriptor);
+            const key = toKey(existingDate, Math.abs(Number(existing.amount)), descriptor);
             if (!existingMap.has(key)) {
               existingMap.set(key, { id: existing.id });
             }
@@ -266,7 +270,7 @@ export async function POST(request: NextRequest) {
 
       // Insert transactions in batches
       const batchSize = 100;
-      const insertedTransactions: Array<{ amount: number }> = [];
+      const insertedTransactions: Array<{ amount: number; type: string }> = [];
       
       for (let i = 0; i < validTransactions.length; i += batchSize) {
         const batch = validTransactions.slice(i, i + batchSize);
@@ -316,9 +320,9 @@ export async function POST(request: NextRequest) {
         transactions: insertedTransactions,
         summary: {
           totalTransactions: insertedTransactions.length,
-          totalAmount: insertedTransactions.reduce((sum: number, t: { amount: number }) => sum + t.amount, 0),
-          incomeCount: insertedTransactions.filter((t: { amount: number }) => t.amount >= 0).length,
-          expenseCount: insertedTransactions.filter((t: { amount: number }) => t.amount < 0).length
+          totalAmount: insertedTransactions.reduce(sumSigned, 0),
+          incomeCount: insertedTransactions.filter((t) => t.type === 'INCOME').length,
+          expenseCount: insertedTransactions.filter((t) => t.type === 'EXPENSE').length
         },
         performance: {
           durationMs: duration,
@@ -414,9 +418,9 @@ export async function GET(request: NextRequest) {
       transactions: transactions || [],
       summary: {
         totalTransactions: transactions?.length || 0,
-        totalAmount: transactions?.reduce((sum: number, t: { amount: number }) => sum + t.amount, 0) || 0,
-        incomeCount: transactions?.filter((t: { amount: number }) => t.amount >= 0).length || 0,
-        expenseCount: transactions?.filter((t: { amount: number }) => t.amount < 0).length || 0
+        totalAmount: transactions?.reduce(sumSigned, 0) || 0,
+        incomeCount: transactions?.filter((t) => t.type === 'INCOME').length || 0,
+        expenseCount: transactions?.filter((t) => t.type === 'EXPENSE').length || 0
       }
     });
 

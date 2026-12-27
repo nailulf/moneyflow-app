@@ -119,6 +119,20 @@
         "invalidEmail": "Alamat email tidak valid"
       }
     },
+    "resetPassword": {
+      "title": "Buat kata sandi baru",
+      "subtitle": "Pilih kata sandi baru untuk akun Anda.",
+      "password": "Kata sandi baru",
+      "confirmPassword": "Konfirmasi kata sandi baru",
+      "submit": "Simpan kata sandi baru",
+      "submitting": "Menyimpan…",
+      "success": "Kata sandi diperbarui",
+      "errorFailed": "Gagal memperbarui kata sandi",
+      "errors": {
+        "passwordTooShort": "Kata sandi minimal 6 karakter",
+        "passwordsDontMatch": "Kata sandi tidak cocok"
+      }
+    },
     "social": {
       "orContinueWith": "Atau lanjutkan dengan",
       "oauthError": "Gagal terhubung dengan {provider}. Silakan coba lagi."

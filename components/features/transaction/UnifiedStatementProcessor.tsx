@@ -475,9 +475,10 @@ export function UnifiedStatementProcessor({
           date: new Date(t.date).toISOString(),
           // Ensure category_id is undefined if empty/null
           category_id: t.category_id || undefined,
-          // Ensure amount is absolute value based on type logic if needed, 
-          // but we trust the UI state which separates amount and type
-          amount: Math.abs(t.amount) * (t.type === 'EXPENSE' ? -1 : 1)
+          // The review UI uses signed amounts and may not have set `type`; stored
+          // amounts are magnitudes, so resolve the type before dropping the sign.
+          type: t.type || (t.amount >= 0 ? 'INCOME' : 'EXPENSE'),
+          amount: Math.abs(t.amount)
         }
       })
 

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { format, subDays, subWeeks, subMonths, subYears } from 'date-fns'
 import { calculateAccountBalanceAtDate } from '@/lib/net-worth-utils'
 import { batchGetExchangeRates, lookupRate, SUPPORTED_CURRENCIES } from '@/lib/exchange-rate'
@@ -104,12 +105,14 @@ export async function GET(request: NextRequest) {
     // an OR filter to capture both outbound and inbound sides.
     const accountIds = accounts.map(account => account.id)
     const accountIdList = accountIds.map(id => `"${id}"`).join(',')
-    const { data: allTransactions, error: transError } = await supabase
+    const { data: allTransactions, error: transError } = await fetchAllRows((from, to) => supabase
       .from('transactions')
       .select('amount, type, date, account_id, to_account_id, currency')
       .or(`account_id.in.(${accountIdList}),to_account_id.in.(${accountIdList})`)
       .lte('date', endDateTime.toISOString())
       .order('date', { ascending: true })
+      .order('id')
+      .range(from, to))
 
     if (transError) {
       console.error('❌ Error fetching transactions:', transError)

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { calculateGoalProgress } from '@/lib/goals/calculations'
 import { calculateAccountBalanceAtDate } from '@/lib/net-worth-utils'
 import { canHaveGoal } from '@/lib/goals/eligibility'
@@ -20,11 +21,14 @@ async function computeCurrentBalance(
   supabase: SupabaseClient<Database>,
   account: { id: string; user_id: string; balance: number; type: AccountDB['type']; currency: string }
 ): Promise<number> {
-  const { data: txns } = await supabase
+  const { data: txns, error } = await fetchAllRows((from, to) => supabase
     .from('transactions')
     .select('amount, type, date, account_id, to_account_id, currency')
     .eq('user_id', account.user_id)
     .or(`account_id.eq.${account.id},to_account_id.eq.${account.id}`)
+    .order('id')
+    .range(from, to))
+  if (error) throw new Error(`Failed to compute account balance: ${error.message}`)
   return calculateAccountBalanceAtDate(
     txns || [],
     new Date(),

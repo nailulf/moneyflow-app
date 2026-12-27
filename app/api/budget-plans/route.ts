@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { createServerComponentClient } from '@/lib/supabase'
+import { syncSnapshotWithPlan } from '@/lib/budget-snapshot-sync'
 
 export async function GET(request: NextRequest) {
   try {
@@ -346,6 +348,29 @@ export async function PUT(request: NextRequest) {
       .eq('id', id)
       .eq('user_id', user.id)
       .single()
+
+    // Keep this period's snapshot in step now, not just on the next GET: an edit on
+    // the last day of a month must reach that month's archive. The plan is already
+    // saved and GET re-syncs, so a failure here is logged rather than returned.
+    if (completePlan) {
+      const now = new Date()
+      const snapshotQuery = supabase
+        .from('budget_snapshots')
+        .select('id')
+        .eq('user_id', user.id)
+        .eq('period', existingPlan.period)
+        .eq('year', now.getFullYear())
+      const { data: snapshots } = await (existingPlan.period === 'monthly'
+        ? snapshotQuery.eq('month', now.getMonth() + 1)
+        : snapshotQuery.is('month', null))
+      try {
+        for (const s of snapshots ?? []) {
+          await syncSnapshotWithPlan(createServerComponentClient(), s.id, completePlan)
+        }
+      } catch (syncError) {
+        console.error('Budget plan saved, snapshot sync deferred to next read:', syncError)
+      }
+    }
 
     return NextResponse.json(completePlan)
   } catch (error) {

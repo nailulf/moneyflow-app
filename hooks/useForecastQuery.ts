@@ -1,5 +1,6 @@
 'use client'
 
+import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { queryKeys } from './useDataRefresh'
@@ -67,13 +68,16 @@ async function fetchMonthlyCashflow(): Promise<CashflowResult> {
   startDate.setMonth(startDate.getMonth() - 12)
   startDate.setDate(1)
 
-  const { data: transactions } = await supabase
+  const { data: transactions, error } = await fetchAllRows((from, to) => supabase
     .from('transactions')
     .select('date, amount, type')
     .gte('date', startDate.toISOString().split('T')[0])
     .lte('date', now.toISOString().split('T')[0])
     .in('type', ['INCOME', 'EXPENSE'])
     .order('date', { ascending: true })
+    .order('id')
+    .range(from, to))
+  if (error) throw new Error(error.message)
 
   if (!transactions || transactions.length === 0) {
     return { median: 0, monthsUsed: 0, annualIncome: 0, annualExpenses: 0 }

@@ -119,6 +119,20 @@
         "invalidEmail": "Invalid email address"
       }
     },
+    "resetPassword": {
+      "title": "Set a new password",
+      "subtitle": "Choose a new password for your account.",
+      "password": "New password",
+      "confirmPassword": "Confirm new password",
+      "submit": "Save new password",
+      "submitting": "Saving…",
+      "success": "Password updated",
+      "errorFailed": "Failed to update password",
+      "errors": {
+        "passwordTooShort": "Password must be at least 6 characters",
+        "passwordsDontMatch": "Passwords don't match"
+      }
+    },
     "social": {
       "orContinueWith": "Or continue with",
       "oauthError": "Failed to connect with {provider}. Please try again."

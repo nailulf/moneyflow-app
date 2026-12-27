@@ -217,7 +217,7 @@ export async function POST(request: NextRequest) {
         if (existing && existing.length > 0) {
           const existingMap = new Map<string, string>()
           for (const ex of existing) {
-            const key = toKey(normalizeDateStr(ex.date), Number(ex.amount), normalizeText(ex.merchant || ex.description))
+            const key = toKey(normalizeDateStr(ex.date), Math.abs(Number(ex.amount)), normalizeText(ex.merchant || ex.description))
             if (!existingMap.has(key)) existingMap.set(key, ex.id)
           }
 

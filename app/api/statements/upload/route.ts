@@ -146,7 +146,7 @@ export async function POST(request: NextRequest) {
           (existingTransactions || []).forEach((existing: any) => {
             const existingDate = normalizeDate(existing.date);
             const descriptor = normalizeText(existing.merchant || existing.description);
-            const key = toKey(existingDate, Number(existing.amount), descriptor);
+            const key = toKey(existingDate, Math.abs(Number(existing.amount)), descriptor);
             if (!existingMap.has(key)) {
               existingMap.set(key, { id: existing.id });
             }
@@ -155,7 +155,7 @@ export async function POST(request: NextRequest) {
           normalizedTransactions.forEach((transaction: any, index: number) => {
             const descriptor = normalizeText(transaction.merchant || transaction.description);
             const transactionDate = normalizeDate(transaction.postingDate || transaction.date);
-            const key = toKey(transactionDate, Number(transaction.amount), descriptor);
+            const key = toKey(transactionDate, Math.abs(Number(transaction.amount)), descriptor);
             const match = existingMap.get(key);
             if (match) {
               transaction.isDuplicate = true;

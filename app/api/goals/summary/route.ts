@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { calculateGoalProgress } from '@/lib/goals/calculations'
 import { calculateAccountBalanceAtDate } from '@/lib/net-worth-utils'
 import { computeGoalWaterfall } from '@/lib/goals/waterfall'
@@ -50,10 +51,16 @@ export async function GET(request: NextRequest) {
     // No currency-rate map is passed to calculateAccountBalanceAtDate: goal accounts are
     // effectively single-currency; the rare foreign-currency transaction falls back to its
     // raw amount — acceptable for goal progress and avoids pulling in exchange-rate fetching.
-    const { data: allUserTxns } = await supabase
+    const { data: allUserTxns, error: txnsError } = await fetchAllRows((from, to) => supabase
       .from('transactions')
       .select('amount, type, date, account_id, to_account_id, currency')
       .eq('user_id', user.id)
+      .order('id')
+      .range(from, to))
+    if (txnsError) {
+      console.error('[Goals Summary API] Error fetching transactions:', txnsError)
+      return NextResponse.json({ error: 'Failed to compute goal progress' }, { status: 500 })
+    }
 
     const now = new Date()
 

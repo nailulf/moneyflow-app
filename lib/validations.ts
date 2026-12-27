@@ -26,7 +26,10 @@ export const apiTransactionSchema = z.object({
   user_id: z.string().uuid({ message: "Invalid user_id" }),
   date: z.string().refine(val => !isNaN(Date.parse(val)), { message: "Invalid date format" }),
   description: z.string().min(1, { message: "Description is required" }),
-  amount: z.number(),
+  // Stored amounts are magnitudes; `type` alone carries direction (see
+  // lib/account-balance.ts). Parsers and the import screen use signed amounts,
+  // and a stored negative EXPENSE would ADD to the balance.
+  amount: z.number().transform(Math.abs),
   type: z.enum(['INCOME', 'EXPENSE', 'TRANSFER']),
   category_id: z.string().uuid().optional().nullable(),
   account_id: z.string().uuid().optional().nullable(),

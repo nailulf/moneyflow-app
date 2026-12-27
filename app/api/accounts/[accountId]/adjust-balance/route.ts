@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { getExchangeRate } from '@/lib/exchange-rate'
 import { calculateAccountBalanceAtDate } from '@/lib/net-worth-utils'
 import { buildAdjustmentPayload, computeAdjustmentDelta } from '@/lib/adjustment-transaction'
@@ -107,11 +108,13 @@ export async function POST(request: NextRequest, context: RouteParams) {
 
     // Fetch ALL transactions for this account to compute the true current balance.
     // Include both outbound (account_id) and inbound transfers (to_account_id).
-    const { data: accountTxns, error: txError } = await supabase
+    const { data: accountTxns, error: txError } = await fetchAllRows((from, to) => supabase
       .from('transactions')
       .select('amount, type, date, account_id, to_account_id, currency')
       .eq('user_id', user.id)
       .or(`account_id.eq.${accountId},to_account_id.eq.${accountId}`)
+      .order('id')
+      .range(from, to))
 
     if (txError) {
       console.error('Error fetching transactions:', txError)

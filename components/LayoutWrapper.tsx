@@ -66,7 +66,7 @@ function AuthenticatedLayout({ children }: { children: React.ReactNode }) {
   // sidebar layout. Checked before `loading` so /offline still renders when
   // the auth fetch can't resolve (no network), and so the logged-out /start
   // funnel renders full-screen without the authed shell or a login redirect.
-  if (pathname.startsWith('/login') || pathname.startsWith('/register') || pathname.startsWith('/forgot-password') || pathname.startsWith('/auth') || pathname.startsWith('/verify-email') || pathname.startsWith('/offline') || pathname.startsWith('/start')) {
+  if (pathname.startsWith('/login') || pathname.startsWith('/register') || pathname.startsWith('/forgot-password') || pathname.startsWith('/account/reset-password') || pathname.startsWith('/auth') || pathname.startsWith('/verify-email') || pathname.startsWith('/offline') || pathname.startsWith('/start')) {
     // Standalone routes still need the Toaster mounted, or their toast.*()
     // feedback (e.g. the guest-conversion errors on /start/save) renders
     // nowhere and failures look like "nothing happened".

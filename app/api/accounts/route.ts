@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { calculateAccountBalanceAtDate } from '@/lib/net-worth-utils'
 import { getExchangeRate, SUPPORTED_CURRENCIES } from '@/lib/exchange-rate'
 import { sanitizeAccountPayload, sanitizeAccountUpdate } from '@/lib/account-payload'
@@ -56,13 +57,15 @@ export async function GET(request: NextRequest) {
         const targetDate = asOfDate ? new Date(asOfDate) : new Date()
         
         // Fetch transactions for this account (including inbound transfers)
-        const { data: transactions, error: transactionError } = await supabase
+        const { data: transactions, error: transactionError } = await fetchAllRows((from, to) => supabase
           .from('transactions')
           .select('*')
           .eq('user_id', user.id)
           .or(`account_id.eq.${accountId},to_account_id.eq.${accountId}`)
           .lte('date', targetDate.toISOString())
           .order('date', { ascending: true })
+          .order('id')
+          .range(from, to))
 
         if (transactionError) {
           console.error('❌ Error fetching transactions:', transactionError)
@@ -111,13 +114,15 @@ export async function GET(request: NextRequest) {
       
       if (accountIds.length > 0) {
         const accountIdList = accountIds.map(id => `"${id}"`).join(',')
-        const { data: transactions, error: transactionError } = await supabase
+        const { data: transactions, error: transactionError } = await fetchAllRows((from, to) => supabase
           .from('transactions')
           .select('*')
           .eq('user_id', user.id)
           .or(`account_id.in.(${accountIdList}),to_account_id.in.(${accountIdList})`)
           .lte('date', targetDate.toISOString())
           .order('date', { ascending: true })
+          .order('id')
+          .range(from, to))
 
         if (transactionError) {
           console.error('❌ Error fetching transactions:', transactionError)
@@ -155,11 +160,13 @@ export async function GET(request: NextRequest) {
 
     const liveAccountIds = accounts.map(a => a.id)
     const accountIdList = liveAccountIds.map(id => `"${id}"`).join(',')
-    const { data: txns, error: txErr } = await supabase
+    const { data: txns, error: txErr } = await fetchAllRows((from, to) => supabase
       .from('transactions')
       .select('amount, type, date, account_id, to_account_id, currency')
       .eq('user_id', user.id)
       .or(`account_id.in.(${accountIdList}),to_account_id.in.(${accountIdList})`)
+      .order('id')
+      .range(from, to))
     if (txErr) {
       console.error('❌ Error fetching transactions for balances:', txErr)
       return NextResponse.json({ error: 'Failed to compute balances' }, { status: 500 })
