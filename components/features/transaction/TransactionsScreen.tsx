@@ -1,5 +1,6 @@
 'use client'
 
+import { useTransactionsInBase } from '@/hooks/useTransactionsInBase'
 import { useMemo, useState } from 'react'
 import { Search, SlidersHorizontal } from 'lucide-react'
 import { useTranslations } from 'next-intl'
@@ -38,7 +39,8 @@ export function TransactionsScreen() {
 
   const filtered = useMemo(() => filterTransactions(transactions, filters), [transactions, filters])
   const groups = useMemo(() => groupByDate(filtered), [filtered])
-  const totals = useMemo(() => summarize(filtered), [filtered])
+  const filteredInBase = useTransactionsInBase(filtered)
+  const totals = useMemo(() => summarize(filteredInBase), [filteredInBase])
 
   const getAccountName = (id: string | null) => accounts.find((a) => a.id === id)?.name ?? t('noAccount')
   const activeFilterCount = filters.categoryIds.length + filters.accountIds.length + (filters.amountMin != null ? 1 : 0) + (filters.amountMax != null ? 1 : 0)

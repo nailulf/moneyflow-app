@@ -6,6 +6,7 @@ import { TransactionTable } from '@/components/features/transaction/TransactionT
 import { SpendingNavigation } from '@/components/features/navigation/TopNavigation'
 import { PageLayout, MainContent, SideContent, ContentWrapper, TopContent } from '@/components/PageLayout'
 import { useTransactions } from '@/contexts/TransactionContext'
+import { useTransactionsInBase } from '@/hooks/useTransactionsInBase'
 import { useBudgets } from '@/contexts/BudgetContext'
 
 
@@ -13,7 +14,8 @@ import { useBudgets } from '@/contexts/BudgetContext'
 
 export default function SpendingPage() {
   // Use shared transaction context
-  const { transactions } = useTransactions()
+  const { transactions: rawTransactions } = useTransactions()
+  const transactions = useTransactionsInBase(rawTransactions)
   
   // Get current date for budget data
   const currentDate = new Date()

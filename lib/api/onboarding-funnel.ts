@@ -41,8 +41,9 @@ export type AdvancePhase = 'intent' | 'goal_setup' | 'health_check' | 'plan' | '
 export const advanceOnboarding = (phase: AdvancePhase, event?: { event_type: string; metadata?: Record<string, unknown> }) =>
   postJson<{ onboarding: { current_phase: string } }>('/api/onboarding/advance', { phase, event })
 
-export const finalizeOnboarding = (draft: OnboardingDraft) =>
+/** `merge`: the draft goes into an account that already exists, so keep its budget and goals. */
+export const finalizeOnboarding = (draft: OnboardingDraft, options: { merge?: boolean } = {}) =>
   postJson<{ goal_id: string | null; plan_id: string | null; account_id: string }>(
     '/api/onboarding/finalize',
-    draft,
+    { ...draft, ...options },
   )

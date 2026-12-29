@@ -244,3 +244,13 @@ export function lookupRate(
   const yyyyMM = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
   return rateMap.get(`${normalizedFrom}-${yyyyMM}`) ?? 1
 }
+
+/** Current rates from each currency into `to`, fetched once each; missing currency = already `to`. */
+export async function ratesTo(
+  to: string,
+  currencies: Array<string | null | undefined>
+): Promise<(from: string | null | undefined) => number> {
+  const foreign = [...new Set(currencies)].filter((c): c is string => !!c && c !== to)
+  const rates = new Map(await Promise.all(foreign.map(async (c) => [c, await getExchangeRate(c, to)] as const)))
+  return (from) => (from ? rates.get(from) ?? 1 : 1)
+}

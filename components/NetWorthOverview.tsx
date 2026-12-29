@@ -30,6 +30,7 @@ import { Skeleton } from '@/components/ui/atoms/skeleton'
 import { useAccounts } from '@/contexts/AccountContext'
 import { useAuth } from '@/contexts/AuthContext'
 import { useTranslations } from 'next-intl'
+import { isLiabilityBalance } from '@/lib/liability'
 
 const AccountManagerLazy = dynamic(
   () => import('@/components/AccountManager').then((mod) => ({ default: mod.AccountManager })),
@@ -256,10 +257,8 @@ function NetWorthContent({ onAddAccount }: NetWorthOverviewProps) {
     : { amount: 0, percentage: 0 }
   const isPositiveChange = netWorthChange.amount >= 0
 
-  const liabilityAccountTypes = new Set(['CREDIT_CARD', 'MORTGAGE'])
   const isLiabilityCategory = (category: AccountCategory) =>
-    category.accounts.some((account) => liabilityAccountTypes.has(account.type)) ||
-    category.total < 0
+    isLiabilityBalance(category.accounts[0]?.type ?? 'OTHER', category.total)
   const assetCategories = accountCategories.filter((cat) => !isLiabilityCategory(cat))
   const liabilityCategories = accountCategories.filter((cat) => isLiabilityCategory(cat))
   const assetsTotal = assetCategories.reduce((sum, cat) => sum + Math.max(0, cat.total), 0)

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { processRecurringTransactions } from '@/lib/recurring-processor'
 import { checkCronAuth } from '@/lib/cron-auth'
+import { dueDates } from '@/lib/recurring-schedule'
 
 // This endpoint processes recurring transactions and generates new ones
 // It should be called by a cron job (GitHub Actions) on a daily basis
@@ -54,7 +55,7 @@ export async function GET(request: NextRequest) {
 
       const { data: recurringTransactions, error } = await supabase
         .from('transactions')
-        .select('id, description, date, amount, type, last_processed_date, recurring_frequency, recurring_end_date')
+        .select('id, description, date, amount, type, last_processed_date, recurring_frequency, recurring_end_date, updated_at')
         .eq('user_id', user.id)
         .eq('is_recurring', true)
       
@@ -63,43 +64,8 @@ export async function GET(request: NextRequest) {
       }
 
       // Filter transactions that would be processed today
-      const todaysTransactions = recurringTransactions?.filter(transaction => {
-        // Check end date
-        if (transaction.recurring_end_date) {
-          const endDate = new Date(transaction.recurring_end_date)
-          endDate.setHours(23, 59, 59, 999)
-          if (now > endDate) return false
-        }
-
-        const frequency = transaction.recurring_frequency || 'monthly'
-        const originalDate = new Date(transaction.date)
-        originalDate.setHours(12, 0, 0, 0)
-        
-        const lastProcessed = transaction.last_processed_date 
-          ? new Date(transaction.last_processed_date) 
-          : new Date(transaction.date)
-        lastProcessed.setHours(12, 0, 0, 0)
-
-        // Skip if already processed today
-        if (lastProcessed.getTime() === now.getTime()) return false
-
-        if (frequency === 'daily') {
-          return now >= originalDate
-        } else if (frequency === 'weekly') {
-          const daysSinceLastRun = (now.getTime() - lastProcessed.getTime()) / (1000 * 60 * 60 * 24)
-          return now.getDay() === originalDate.getDay() && daysSinceLastRun >= 6
-        } else if (frequency === 'monthly') {
-          if (now.getDate() !== originalDate.getDate()) return false
-          const isSameMonthAsLast = lastProcessed.getMonth() === now.getMonth() && lastProcessed.getFullYear() === now.getFullYear()
-          return !isSameMonthAsLast
-        } else if (frequency === 'yearly') {
-          if (now.getDate() !== originalDate.getDate() || now.getMonth() !== originalDate.getMonth()) return false
-          const isSameYearAsLast = lastProcessed.getFullYear() === now.getFullYear()
-          return !isSameYearAsLast
-        }
-        
-        return false
-      }) || []
+      const today = new Date().toISOString().slice(0, 10)
+      const todaysTransactions = (recurringTransactions ?? []).filter((t) => dueDates(t, today).length > 0)
 
       return NextResponse.json({
         recurringTransactions: todaysTransactions,

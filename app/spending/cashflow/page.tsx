@@ -5,6 +5,7 @@ import { useTranslations } from 'next-intl'
 import { SpendingNavigation } from '@/components/features/navigation/TopNavigation'
 import { PageLayout, MainContent, ContentWrapper, TopContent } from '@/components/PageLayout'
 import { useTransactions } from '@/contexts/TransactionContext'
+import { useTransactionsInBase } from '@/hooks/useTransactionsInBase'
 import { CashFlowSankey } from '@/components/CashFlowSankey'
 import { PeriodPicker } from '@/components/PeriodPicker'
 import { Card, CardContent } from '@/components/ui/molecules/card'
@@ -18,7 +19,8 @@ export default function CashFlowPage() {
   const t = useTranslations('spending.cashflow')
 
   // Use shared transaction context
-  const { transactions, loading } = useTransactions()
+  const { transactions: rawTransactions, loading } = useTransactions()
+  const transactions = useTransactionsInBase(rawTransactions)
   const { getCategoryName } = useCategories()
   const [selectedDate, setSelectedDate] = useState<Date>(new Date())
   const [viewMode, setViewMode] = useState<'month' | 'year'>('month')

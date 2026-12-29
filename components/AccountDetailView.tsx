@@ -3,6 +3,7 @@
 import { useEffect, useState, useMemo } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import { useTranslations } from 'next-intl'
+import { statedBalance } from '@/lib/liability'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AccountNavigation } from '@/components/features/navigation/TopNavigation'
 import { PageLayout, MainContent, ContentWrapper, TopContent } from '@/components/PageLayout'
@@ -161,7 +162,7 @@ export function AccountDetailView({ accountId: propAccountId, isModal = false }:
   // Real-time adjustment preview
   const currentBalance = account?.currentBalance ?? account?.balance ?? 0
   const parsedNewBalance = parseCurrencyAmount(adjustNewBalance)
-  const adjustmentDiff = adjustNewBalance.trim() === '' ? null : parsedNewBalance - currentBalance
+  const adjustmentDiff = adjustNewBalance.trim() === '' ? null : statedBalance(account?.type ?? '', parsedNewBalance) - currentBalance
 
   // Balance history chart data.
   // Uses all transactions (including cross-currency at face value) to show trends.

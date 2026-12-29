@@ -176,6 +176,7 @@ export function AccountDetailScreen({ accountId }: { accountId: string }) {
         open={adjustOpen}
         onOpenChange={setAdjustOpen}
         accountId={accountId}
+        accountType={account.type}
         currentBalance={currentBalance}
         currency={account.currency}
         onSaved={refresh}

@@ -5,6 +5,7 @@ import { useLocale, useTranslations } from 'next-intl'
 import { useQuery } from '@tanstack/react-query'
 import { useAuth } from '@/contexts/AuthContext'
 import { useTransactions } from '@/contexts/TransactionContext'
+import { useTransactionsInBase } from '@/hooks/useTransactionsInBase'
 import { useAccounts, type AccountWithHistory } from '@/contexts/AccountContext'
 import { useCategories } from '@/contexts/CategoryContext'
 import { useBudgetSnapshot } from '@/hooks/useBudgetSnapshot'
@@ -33,7 +34,9 @@ export function MobileHome() {
   const locale = useLocale()
   const t = useTranslations('home')
   const { user } = useAuth()
-  const { transactions, loading: transactionsLoading } = useTransactions()
+  const { transactions: rawTransactions, loading: transactionsLoading } = useTransactions()
+  // Totals and rankings use converted amounts; lists of single items show the original.
+  const transactions = useTransactionsInBase(rawTransactions)
   const { accounts, loading: accountsLoading } = useAccounts()
   const { getCategoryName } = useCategories()
 
@@ -114,7 +117,7 @@ export function MobileHome() {
   }, [netWorth, accounts])
 
   const upcoming = useMemo(
-    () => upcomingRecurring(transactions, now, UPCOMING_HORIZON_DAYS, UPCOMING_MAX).map(({ transaction, date }) => ({
+    () => upcomingRecurring(rawTransactions, now, UPCOMING_HORIZON_DAYS, UPCOMING_MAX).map(({ transaction, date }) => ({
       id: transaction.id,
       name: transaction.merchant?.trim() || transaction.description?.trim() || getCategoryName(transaction.category_id),
       categoryName: getCategoryName(transaction.category_id),
@@ -123,7 +126,7 @@ export function MobileHome() {
       dayLabel: date.toLocaleDateString(locale, { weekday: 'short' }),
       dayNumber: date.getDate(),
     })),
-    [transactions, now, locale, getCategoryName]
+    [rawTransactions, now, locale, getCategoryName]
   )
 
   const biggest = useMemo(

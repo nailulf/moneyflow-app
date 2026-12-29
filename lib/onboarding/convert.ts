@@ -9,21 +9,23 @@ import {
   OAUTH_FINALIZE_PARAM,
 } from '@/lib/onboarding/pending-draft'
 
+/** Where the emailed confirmation link lands. */
+const confirmRedirect = () => `${getSiteUrl()}/auth/callback?next=/`
+
 /**
  * Convert an anonymous guest into a permanent email/password account.
  *
- * Attempts to promote the same anonymous user via `updateUser` (keeps the same
- * user_id, so the guest's session data stays intact). On success, materializes
- * the in-memory onboarding draft into real DB rows via `finalizeOnboarding`.
+ * Promotes the SAME anonymous user via `updateUser`, so the guest's data stays
+ * theirs, and Supabase emails a confirmation link. Until it is clicked the user
+ * remains a guest and the address is not attached to them: never confirm it
+ * server-side instead, or anyone could register someone else's email.
  *
- * On an "email already registered" conflict we sign into the EXISTING account
- * and materialize the draft into that account instead.
+ * The draft is materialized right away (it lives only in memory, and guests are
+ * allowed to finalize). If the email already has an account, we sign into that
+ * account with the supplied password and materialize the draft there instead.
  *
- * @returns `{ merged: false, pendingVerification: true }` when the anon user
- *          became permanent in place — Supabase requires the user to confirm
- *          the new email before `email_confirmed_at` is set.
- *          `{ merged: true }` when the draft was materialized into a
- *          pre-existing account.
+ * @returns `pendingVerification: true` while the email awaits confirmation;
+ *          `merged: true` when the draft went into a pre-existing account.
  */
 export async function convertWithEmail(
   email: string,
@@ -32,68 +34,42 @@ export async function convertWithEmail(
 ): Promise<{ merged: boolean; pendingVerification?: boolean }> {
   const supabase = createClient()
 
-  // Create the real account server-side via the service-role admin API
-  // (`/api/onboarding/convert`). This sets email + password and confirms the
-  // address in one call with NO email sent — so it never trips Supabase's
-  // email-send rate limit, the way a client-side `updateUser({ email })` email
-  // *change* did. The guest's session becomes a permanent, confirmed account in
-  // place (same user_id), so their funnel data stays theirs.
-  const res = await fetch('/api/onboarding/convert', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
-  })
+  const { data, error } = await supabase.auth.updateUser(
+    { email, password },
+    { emailRedirectTo: confirmRedirect() },
+  )
 
-  if (res.ok) {
-    // The admin email change rotates the session, so the in-memory anon JWT is
-    // now stale. Clear it locally (a stale refresh token would make the SSR
-    // middleware wipe the cookie on the next navigation), then sign in fresh
-    // with the new credentials — same user_id, so the guest's data stays theirs.
-    await supabase.auth.signOut({ scope: 'local' }).catch(() => {})
+  let merged = false
+  if (error) {
+    if (error.code !== 'email_exists') throw new Error(error.message)
+    // Only succeeds with that account's own password, so it can't be abused.
     const { error: signErr } = await supabase.auth.signInWithPassword({ email, password })
-    if (signErr) throw new Error(signErr.message)
-    try { await finalizeOnboarding(draft) } catch { /* surfaced by caller retry */ }
-    // Mark onboarding complete so the funnel doesn't re-trigger — best-effort.
-    try { await advanceOnboarding('completed') } catch {}
-    // Confirmed server-side → no verify step; straight into the app.
-    return { merged: false, pendingVerification: false }
+    if (signErr) throw new Error('An account with this email already exists.')
+    merged = true
   }
 
-  // Conversion failed. The dominant cause is that the email already belongs to
-  // an existing account (the admin email change reports this only as an opaque
-  // error, so we don't rely on a specific code). Try signing into that account
-  // with the supplied credentials — if it works, the email is genuinely theirs,
-  // so merge the draft into it. This only succeeds for a real account with
-  // matching credentials, so it can't be abused.
-  const { error: signErr } = await supabase.auth.signInWithPassword({ email, password })
-  if (!signErr) {
-    try { await finalizeOnboarding(draft) } catch {}
-    try { await advanceOnboarding('completed') } catch {}
-    return { merged: true }
-  }
+  try { await finalizeOnboarding(draft, { merge: merged }) } catch { /* surfaced by caller retry */ }
+  // Mark onboarding complete so the funnel doesn't re-trigger — best-effort.
+  try { await advanceOnboarding('completed') } catch {}
 
-  // Sign-in didn't help: either the email is taken with a different password, or
-  // a genuine server error. Surface the server's message (already friendly for
-  // the conflict case) so the user knows to log in instead.
-  const payload = (await res.json().catch(() => ({}))) as { error?: string }
-  throw new Error(payload.error ?? 'Could not create your account. Please try again.')
+  // `email` is only set once confirmed (immediately when the Supabase project
+  // has email confirmation turned off).
+  return { merged, pendingVerification: !merged && !data.user?.email }
 }
 
 /**
- * Re-send the confirmation email after an email conversion
- * (`convertWithEmail` → `updateUser({ email })`). Promoting an anon user to a
- * permanent email triggers Supabase's email-change confirmation flow, so we
- * resend with `type: 'email_change'`.
+ * Re-send the confirmation email after `convertWithEmail`.
+ *
+ * Requests the same email change again rather than calling `auth.resend()`:
+ * that looks the user up by their confirmed email, which a guest doesn't have,
+ * so it reports success without sending anything.
  *
  * @returns `true` if the resend request succeeded, `false` otherwise.
  */
 export async function resendConfirmation(email: string): Promise<boolean> {
   const supabase = createClient()
   try {
-    // `email_change` (not `signup`): promoting an anonymous user via
-    // `updateUser({ email })` goes through Supabase's email-change confirmation
-    // flow, so the resend must use the matching type to reissue that link.
-    const { error } = await supabase.auth.resend({ type: 'email_change', email })
+    const { error } = await supabase.auth.updateUser({ email }, { emailRedirectTo: confirmRedirect() })
     return !error
   } catch {
     return false

@@ -1,4 +1,6 @@
 import { createServerComponentClient } from '@/lib/supabase'
+import { fetchAllRows } from '@/lib/supabase/fetch-all'
+import { dueDates } from '@/lib/recurring-schedule'
 
 export interface ProcessingResult {
   success: boolean
@@ -40,154 +42,73 @@ export function buildGeneratedTransaction(
   }
 }
 
+/**
+ * Create every recurring transaction that is due, including recent missed runs.
+ *
+ * Safe to run concurrently: a run first claims the template by moving
+ * `last_processed_date` from the value it read (compare-and-swap), and only the run
+ * that wins inserts. Doing it in this order means a crash in between skips a
+ * transaction rather than charging it twice.
+ */
 export async function processRecurringTransactions(): Promise<ProcessingResult> {
   const supabase = createServerComponentClient()
-  const now = new Date()
-  // Reset time to noon to avoid timezone issues when comparing dates
-  now.setHours(12, 0, 0, 0)
-  
-  // Get all recurring transactions that need processing
-  const { data: recurringTransactions, error: fetchError } = await supabase
+  const today = new Date().toISOString().slice(0, 10)
+
+  const { data: templates, error: fetchError } = await fetchAllRows((from, to) => supabase
     .from('transactions')
     .select('*')
     .eq('is_recurring', true)
-
+    .order('id')
+    .range(from, to))
   if (fetchError) {
     throw new Error(`Failed to fetch recurring transactions: ${fetchError.message}`)
   }
 
-  const processedTransactions = []
-  const errors = []
+  const processedTransactions: ProcessingResult['processedTransactions'] = []
+  const errors: ProcessingResult['errors'] = []
 
-  for (const transaction of recurringTransactions) {
+  for (const template of templates) {
     try {
-      // Check end date if exists
-      if (transaction.recurring_end_date) {
-        const endDate = new Date(transaction.recurring_end_date)
-        endDate.setHours(23, 59, 59, 999) // End of that day
-        if (now > endDate) {
-          continue
-        }
-      }
+      const dates = dueDates(template, today)
+      if (dates.length === 0) continue
+      const processedUpTo = dates[dates.length - 1]
 
-      const frequency = transaction.recurring_frequency || 'monthly'
-      const originalDate = new Date(transaction.date)
-      originalDate.setHours(12, 0, 0, 0)
-      
-      const lastProcessed = transaction.last_processed_date 
-        ? new Date(transaction.last_processed_date) 
-        : new Date(transaction.date)
-      lastProcessed.setHours(12, 0, 0, 0)
-
-      // Skip if already processed today
-      if (lastProcessed.getTime() === now.getTime()) {
-        continue
-      }
-
-      let shouldRun = false
-
-      if (frequency === 'daily') {
-        // Run if today is different day than last processed
-        // And we haven't processed it today (checked above)
-        // And original start date has passed or is today
-        if (now >= originalDate) {
-          shouldRun = true
-        }
-      } else if (frequency === 'weekly') {
-        // Run if today is the same day of week as original date
-        // AND it has been at least 6 days since last run
-        const daysSinceLastRun = (now.getTime() - lastProcessed.getTime()) / (1000 * 60 * 60 * 24)
-        if (now.getDay() === originalDate.getDay() && daysSinceLastRun >= 6) {
-          shouldRun = true
-        }
-      } else if (frequency === 'monthly') {
-        // Run if today matches the original day of month, clamped to the
-        // last day of the current month (e.g. 31st → 28th in Feb).
-        const lastDayOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()
-        const targetDay = Math.min(originalDate.getDate(), lastDayOfMonth)
-        if (now.getDate() === targetDay) {
-          const isSameMonthAsLast = lastProcessed.getMonth() === now.getMonth() && lastProcessed.getFullYear() === now.getFullYear()
-          if (!isSameMonthAsLast) {
-            shouldRun = true
-          }
-        }
-      } else if (frequency === 'yearly') {
-        // Run if today is same month as original, with day clamped to the
-        // last day of that month (e.g. Feb 29 → Feb 28 in non-leap years).
-        if (now.getMonth() === originalDate.getMonth()) {
-          const lastDayOfTargetMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()
-          const targetDay = Math.min(originalDate.getDate(), lastDayOfTargetMonth)
-          if (now.getDate() === targetDay) {
-            const isSameYearAsLast = lastProcessed.getFullYear() === now.getFullYear()
-            if (!isSameYearAsLast) {
-              shouldRun = true
-            }
-          }
-        }
-      }
-
-      if (!shouldRun) {
-        continue
-      }
-
-      // Create new transaction based on the recurring one
-      const newTransaction = {
-        ...buildGeneratedTransaction(transaction, now.toISOString().split('T')[0]),
-        created_at: new Date().toISOString(),
-      }
-
-      // Insert the new transaction
-      const { data: newTransactionData, error: insertError } = await supabase
+      const claim = supabase
         .from('transactions')
-        .insert(newTransaction)
-        .select()
-        .single()
+        .update({ last_processed_date: processedUpTo })
+        .eq('id', template.id)
+        .eq('is_recurring', true)
+      const { data: claimed, error: claimError } = await (template.last_processed_date
+        ? claim.eq('last_processed_date', template.last_processed_date)
+        : claim.is('last_processed_date', null)
+      ).select('id')
+      if (claimError) throw new Error(claimError.message)
+      if (!claimed || claimed.length === 0) continue // another run has it
+
+      // One insert statement: either every due date is created or none is.
+      const { data: created, error: insertError } = await supabase
+        .from('transactions')
+        .insert(dates.map((date) => buildGeneratedTransaction(template, date)))
+        .select('id, date')
 
       if (insertError) {
-        console.error(`Error creating transaction for recurring ID ${transaction.id}:`, insertError)
-        errors.push({ transactionId: transaction.id, error: insertError.message })
-        continue
-      }
-
-      // Update the original recurring transaction's last_processed_date.
-      // If this fails, the next cron run would re-process and create a duplicate,
-      // so we roll back the inserted transaction to keep things consistent.
-      const { error: updateError } = await supabase
-        .from('transactions')
-        .update({ last_processed_date: new Date().toISOString() })
-        .eq('id', transaction.id)
-
-      if (updateError) {
-        console.error(`Error updating last_processed_date for transaction ${transaction.id}:`, updateError)
-        // Rollback: delete the newly inserted transaction so it's not orphaned
-        const { error: rollbackError } = await supabase
+        const { error: releaseError } = await supabase
           .from('transactions')
-          .delete()
-          .eq('id', newTransactionData.id)
-
-        if (rollbackError) {
-          // Rollback failed — log loudly so ops can clean up manually
-          console.error(
-            `[CRITICAL] Failed to roll back transaction ${newTransactionData.id} after last_processed_date update failed. Manual cleanup needed.`,
-            rollbackError
-          )
+          .update({ last_processed_date: template.last_processed_date })
+          .eq('id', template.id)
+          .eq('last_processed_date', processedUpTo)
+        if (releaseError) {
+          console.error(`[CRITICAL] Recurring ${template.id} was skipped for ${dates.join(', ')}. Manual entry needed.`, releaseError)
         }
-
-        errors.push({
-          transactionId: transaction.id,
-          error: `Update failed, rolled back new transaction ${newTransactionData.id}: ${updateError.message}`
-        })
-        continue
+        throw new Error(insertError.message)
       }
 
-      processedTransactions.push({
-        originalId: transaction.id,
-        newTransactionId: newTransactionData.id,
-        nextDate: now.toISOString().split('T')[0]
-      })
+      for (const row of created ?? []) {
+        processedTransactions.push({ originalId: template.id, newTransactionId: row.id, nextDate: row.date })
+      }
     } catch (error) {
-      console.error(`Error processing recurring transaction ${transaction.id}:`, error)
-      errors.push({ transactionId: transaction.id, error: error instanceof Error ? error.message : 'Unknown error' })
+      console.error(`Error processing recurring transaction ${template.id}:`, error)
+      errors.push({ transactionId: template.id, error: error instanceof Error ? error.message : 'Unknown error' })
     }
   }
 

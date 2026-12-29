@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { ratesTo } from '@/lib/exchange-rate'
+import { fetchAllRows } from '@/lib/supabase/fetch-all'
+import { createServerComponentClient } from '@/lib/supabase'
+import { syncSnapshotWithPlan } from '@/lib/budget-snapshot-sync'
 
 export async function GET(request: NextRequest) {
   try {
@@ -273,36 +277,8 @@ export async function GET(request: NextRequest) {
         .single()
 
       if (plan) {
-        if (plan.budget_plan_categories?.length) {
-          const snapCategories = plan.budget_plan_categories.map(
-            (c: { category_id: string; allocated_amount: number }) => ({
-              snapshot_id: snapshot.id,
-              category_id: c.category_id,
-              allocated_amount: c.allocated_amount,
-            })
-          )
-
-          // Upsert new/updated categories
-          await supabase
-            .from('budget_snapshot_categories')
-            .upsert(snapCategories, { onConflict: 'snapshot_id,category_id' })
-
-          // Remove categories no longer in the plan
-          const planCategoryIds = plan.budget_plan_categories.map(
-            (c: { category_id: string }) => c.category_id
-          )
-          await supabase
-            .from('budget_snapshot_categories')
-            .delete()
-            .eq('snapshot_id', snapshot.id)
-            .not('category_id', 'in', `(${planCategoryIds.join(',')})`)
-        } else {
-          // Plan has no categories — clear snapshot categories
-          await supabase
-            .from('budget_snapshot_categories')
-            .delete()
-            .eq('snapshot_id', snapshot.id)
-        }
+        // Ownership: `snapshot` and `plan` were both read above through RLS.
+        await syncSnapshotWithPlan(createServerComponentClient(), snapshot.id, plan)
 
         const { data: refreshedSnapshot } = await supabase
           .from('budget_snapshots')
@@ -336,28 +312,24 @@ export async function GET(request: NextRequest) {
     let spendingByCategory: Record<string, number> = {}
 
     if (categoryIds.length > 0) {
-      // Build date filters for the query
-      let transactionQuery = supabase
+      const monthly = period === 'monthly' && monthNum
+      const startDate = monthly
+        ? `${yearNum}-${String(monthNum).padStart(2, '0')}-01`
+        : `${yearNum}-01-01`
+      const endDate = monthly && monthNum < 12
+        ? `${yearNum}-${String(monthNum + 1).padStart(2, '0')}-01`
+        : `${yearNum + 1}-01-01`
+
+      const { data: transactions, error: txError } = await fetchAllRows((from, to) => supabase
         .from('transactions')
-        .select('category_id, amount')
+        .select('category_id, amount, currency')
         .eq('user_id', userId)
         .eq('type', 'EXPENSE')
         .in('category_id', categoryIds)
-
-      // Filter by date range based on period
-      if (period === 'monthly' && monthNum) {
-        const startDate = `${yearNum}-${String(monthNum).padStart(2, '0')}-01`
-        const endMonth = monthNum === 12 ? 1 : monthNum + 1
-        const endYear = monthNum === 12 ? yearNum + 1 : yearNum
-        const endDate = `${endYear}-${String(endMonth).padStart(2, '0')}-01`
-        transactionQuery = transactionQuery.gte('date', startDate).lt('date', endDate)
-      } else {
-        const startDate = `${yearNum}-01-01`
-        const endDate = `${yearNum + 1}-01-01`
-        transactionQuery = transactionQuery.gte('date', startDate).lt('date', endDate)
-      }
-
-      const { data: transactions, error: txError } = await transactionQuery
+        .gte('date', startDate)
+        .lt('date', endDate)
+        .order('id')
+        .range(from, to))
 
       if (txError) {
         console.error('Error fetching transactions for spending calculation:', txError)
@@ -365,10 +337,11 @@ export async function GET(request: NextRequest) {
       }
 
       if (transactions) {
+        const toBudget = await ratesTo(snapshot.currency || 'IDR', transactions.map((t) => t.currency))
         for (const t of transactions) {
           const catId = t.category_id
           if (catId) {
-            spendingByCategory[catId] = (spendingByCategory[catId] || 0) + Math.abs(t.amount)
+            spendingByCategory[catId] = (spendingByCategory[catId] || 0) + Math.abs(t.amount) * toBudget(t.currency)
           }
         }
       }

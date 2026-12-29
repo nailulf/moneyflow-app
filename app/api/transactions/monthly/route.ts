@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { ratesTo } from '@/lib/exchange-rate'
+import { fetchAllRows } from '@/lib/supabase/fetch-all'
 
 // Interface for monthly aggregated data
 interface MonthlyData {
@@ -99,13 +101,15 @@ export async function GET(request: NextRequest) {
     }
 
     // Optimized query to fetch transactions with minimal data transfer
-    const { data: transactions, error } = await supabase
+    const { data: transactions, error } = await fetchAllRows((from, to) => supabase
       .from('transactions')
-      .select('date, amount, type')
+      .select('date, amount, type, currency')
       .eq('user_id', userId)
       .gte('date', queryStartDate)
       .lte('date', queryEndDate)
       .order('date', { ascending: true })
+      .order('id')
+      .range(from, to))
 
     if (error) {
       console.error('Database error fetching transactions:', error)
@@ -162,6 +166,8 @@ export async function GET(request: NextRequest) {
       current.setMonth(current.getMonth() + 1)
     }
 
+    const toBase = await ratesTo('IDR', transactions.map((t) => t.currency))
+
     // Aggregate transactions by month
     for (const transaction of transactions) {
       const transactionDate = new Date(transaction.date)
@@ -172,7 +178,7 @@ export async function GET(request: NextRequest) {
       const monthData = monthlyMap.get(key)
       if (!monthData) continue
 
-      const amount = Math.abs(transaction.amount)
+      const amount = Math.abs(transaction.amount) * toBase(transaction.currency)
       
       monthData.transactionCount++
 

@@ -8,6 +8,7 @@ import { toast } from 'sonner'
 
 import { useAuth } from '@/contexts/AuthContext'
 import { useTransactions } from '@/contexts/TransactionContext'
+import { useTransactionsInBase } from '@/hooks/useTransactionsInBase'
 import { useBudgetAllocation } from '@/hooks/useBudgetAllocation'
 import { useBudgetSnapshot } from '@/hooks/useBudgetSnapshot'
 
@@ -69,7 +70,8 @@ export default function BudgetCreatePage() {
     | 'yearly'
 
   const { user } = useAuth()
-  const { transactions } = useTransactions()
+  const { transactions: rawTransactions } = useTransactions()
+  const transactions = useTransactionsInBase(rawTransactions)
 
   // stable "now" for the whole session
   const [now] = useState(() => new Date())

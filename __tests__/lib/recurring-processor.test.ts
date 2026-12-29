@@ -9,48 +9,41 @@
 // Mutable mock state — tests update these before calling the processor
 let mockTransactions: any[] = []
 let mockInsertError: any = null
-let mockUpdateError: any = null
-let mockDeleteError: any = null
-const mockInsertedRows: any[] = []
-const mockDeletedIds: string[] = []
+let mockReleaseError: any = null
+let mockLostRace = false
+let mockUpdates: Array<{ values: any; filters: any[] }> = []
+let mockInsertedRows: any[] = []
 
 jest.mock('../../lib/supabase', () => ({
   createServerComponentClient: () => ({
-    from: (table: string) => {
-      if (table !== 'transactions') {
-        return {} as any
+    from: () => {
+      const state: any = { op: 'select', filters: [] }
+      const run = () => {
+        if (state.op === 'insert') {
+          if (mockInsertError) return { data: null, error: mockInsertError }
+          const rows = state.rows.map((r: any, i: number) => ({ id: `new-${i + 1}`, ...r }))
+          mockInsertedRows.push(...rows)
+          return { data: rows, error: null }
+        }
+        if (state.op === 'update') {
+          mockUpdates.push({ values: state.values, filters: state.filters })
+          const isRelease = mockInsertError !== null && mockUpdates.length > 1
+          if (isRelease) return { data: null, error: mockReleaseError }
+          return { data: mockLostRace ? [] : [{ id: 'claimed' }], error: null }
+        }
+        return { data: mockTransactions.slice(state.from, state.to + 1), error: null }
       }
-      return {
-        // SELECT — returns mockTransactions for the initial fetch
-        select: () => ({
-          eq: () => ({
-            data: mockTransactions,
-            error: null,
-          }),
-        }),
-        // INSERT — can be configured to fail via mockInsertError
-        insert: (row: any) => ({
-          select: () => ({
-            single: async () => {
-              if (mockInsertError) return { data: null, error: mockInsertError }
-              const inserted = { id: `new-tx-${mockInsertedRows.length + 1}`, ...row }
-              mockInsertedRows.push(inserted)
-              return { data: inserted, error: null }
-            },
-          }),
-        }),
-        // UPDATE — can be configured to fail via mockUpdateError
-        update: () => ({
-          eq: async () => ({ error: mockUpdateError }),
-        }),
-        // DELETE — can be configured to fail via mockDeleteError; records deleted ids
-        delete: () => ({
-          eq: async (_col: string, id: string) => {
-            mockDeletedIds.push(id)
-            return { error: mockDeleteError }
-          },
-        }),
+      const q: any = {
+        select: () => q,
+        order: () => q,
+        range: (from: number, to: number) => { state.from = from; state.to = to; return q },
+        insert: (rows: any[]) => { state.op = 'insert'; state.rows = rows; return q },
+        update: (values: any) => { state.op = 'update'; state.values = values; return q },
+        eq: (c: string, v: any) => { state.filters.push([c, v]); return q },
+        is: (c: string, v: any) => { state.filters.push([c, v]); return q },
+        then: (resolve: any, reject: any) => Promise.resolve(run()).then(resolve, reject),
       }
+      return q
     },
   }),
 }))
@@ -83,10 +76,10 @@ describe('Recurring Processor — month-end clamping', () => {
     jest.useFakeTimers()
     mockTransactions = []
     mockInsertError = null
-    mockUpdateError = null
-    mockDeleteError = null
-    mockInsertedRows.length = 0
-    mockDeletedIds.length = 0
+    mockReleaseError = null
+    mockLostRace = false
+    mockUpdates = []
+    mockInsertedRows = []
   })
 
   afterEach(() => {
@@ -243,7 +236,7 @@ describe('Recurring Processor — month-end clamping', () => {
       makeRecurringTransaction({
         id: 'yearly-tx-1',
         date: '2024-02-29',
-        last_processed_date: '2026-02-28',
+        last_processed_date: '2027-02-28',
         recurring_frequency: 'yearly',
       }),
     ]
@@ -253,83 +246,63 @@ describe('Recurring Processor — month-end clamping', () => {
     expect(processed).toBeUndefined()
   })
 
-  // ─── Rollback on partial failure (BUG-009) ────────────────────────────
+  // ─── Concurrency, catch-up and failure ───────────────────────────────
 
-  it('rollback: deletes inserted transaction if last_processed_date update fails', async () => {
+  const monthEnd = () => {
     jest.setSystemTime(new Date(2026, 1, 28, 12, 0, 0))
+    mockTransactions = [makeRecurringTransaction({ last_processed_date: '2026-01-31' })]
+  }
 
-    mockTransactions = [
-      makeRecurringTransaction({
-        date: '2026-01-31',
-        last_processed_date: '2026-01-31',
-        recurring_frequency: 'monthly',
-      }),
-    ]
-
-    // Simulate a transient DB failure on the update step
-    mockUpdateError = { message: 'transient db error' }
-
-    const result = await processRecurringTransactions()
-
-    // A transaction was inserted...
-    expect(mockInsertedRows.length).toBe(1)
-    // ...and then rolled back via delete
-    expect(mockDeletedIds).toContain(mockInsertedRows[0].id)
-    // Not counted as processed
-    expect(result.processedTransactions.length).toBe(0)
-    // Surfaced as an error
-    expect(result.errors.length).toBe(1)
-    expect(result.errors[0].error).toContain('rolled back')
+  it('claims the template only from the state it read, before inserting', async () => {
+    monthEnd()
+    await processRecurringTransactions()
+    expect(mockUpdates).toHaveLength(1)
+    expect(mockUpdates[0].values).toEqual({ last_processed_date: '2026-02-28' })
+    expect(mockUpdates[0].filters).toContainEqual(['last_processed_date', '2026-01-31'])
+    expect(mockInsertedRows).toHaveLength(1)
   })
 
-  it('rollback: logs critical error if rollback delete also fails', async () => {
-    jest.setSystemTime(new Date(2026, 1, 28, 12, 0, 0))
-
-    mockTransactions = [
-      makeRecurringTransaction({
-        date: '2026-01-31',
-        last_processed_date: '2026-01-31',
-        recurring_frequency: 'monthly',
-      }),
-    ]
-
-    mockUpdateError = { message: 'update failed' }
-    mockDeleteError = { message: 'delete also failed' }
-
-    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
-
+  it('creates nothing when another run already claimed the template', async () => {
+    monthEnd()
+    mockLostRace = true
     const result = await processRecurringTransactions()
-
-    // Insert + rollback attempt both happened
-    expect(mockInsertedRows.length).toBe(1)
-    expect(mockDeletedIds.length).toBe(1)
-    // Critical log about the orphaned transaction
-    expect(consoleErrorSpy).toHaveBeenCalledWith(
-      expect.stringContaining('[CRITICAL] Failed to roll back'),
-      expect.any(Object)
-    )
-    // Still surfaced as an error
-    expect(result.errors.length).toBe(1)
-
-    consoleErrorSpy.mockRestore()
+    expect(mockInsertedRows).toHaveLength(0)
+    expect(result.processedTransactions).toHaveLength(0)
+    expect(result.errors).toHaveLength(0)
   })
 
-  it('rollback: no rollback happens when update succeeds', async () => {
-    jest.setSystemTime(new Date(2026, 1, 28, 12, 0, 0))
+  it('creates missed runs, each on the date it was due', async () => {
+    jest.setSystemTime(new Date(Date.UTC(2026, 2, 5, 2)))
+    mockTransactions = [makeRecurringTransaction({
+      date: '2026-01-10', recurring_frequency: 'daily', last_processed_date: '2026-03-02T00:00:00+00:00',
+    })]
+    await processRecurringTransactions()
+    expect(mockInsertedRows.map((r) => r.date)).toEqual(['2026-03-03', '2026-03-04', '2026-03-05'])
+  })
 
-    mockTransactions = [
-      makeRecurringTransaction({
-        date: '2026-01-31',
-        last_processed_date: '2026-01-31',
-        recurring_frequency: 'monthly',
-      }),
-    ]
-
+  it('processes templates beyond the first page', async () => {
+    monthEnd()
+    mockTransactions = Array.from({ length: 1201 }, (_, i) => makeRecurringTransaction({ id: `t${i}` }))
     const result = await processRecurringTransactions()
+    expect(new Set(result.processedTransactions.map((p) => p.originalId)).size).toBe(1201)
+  })
 
-    expect(mockInsertedRows.length).toBe(1)
-    expect(mockDeletedIds.length).toBe(0)
-    expect(result.processedTransactions.length).toBe(1)
-    expect(result.errors.length).toBe(0)
+  it('releases the claim when the insert fails, so the next run retries', async () => {
+    monthEnd()
+    mockInsertError = { message: 'insert failed' }
+    const result = await processRecurringTransactions()
+    expect(mockUpdates[1].values).toEqual({ last_processed_date: '2026-01-31' })
+    expect(result.processedTransactions).toHaveLength(0)
+    expect(result.errors).toEqual([{ transactionId: 'recurring-tx-1', error: 'insert failed' }])
+  })
+
+  it('logs a critical error if the claim cannot be released', async () => {
+    monthEnd()
+    mockInsertError = { message: 'insert failed' }
+    mockReleaseError = { message: 'release failed' }
+    const spy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    await processRecurringTransactions()
+    expect(spy).toHaveBeenCalledWith(expect.stringContaining('[CRITICAL]'), expect.any(Object))
+    spy.mockRestore()
   })
 })

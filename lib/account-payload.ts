@@ -1,4 +1,5 @@
 import { SUPPORTED_CURRENCIES } from '@/lib/exchange-rate'
+import { statedBalance } from '@/lib/liability'
 
 const ACCOUNT_TYPES = [
   'BANK', 'CREDIT_CARD', 'CASH', 'INVESTMENT', 'OTHER',
@@ -99,7 +100,7 @@ export function sanitizeAccountPayload(body: Record<string, unknown>): AccountPa
       data: {
         name,
         type,
-        balance: balanceRaw,
+        balance: statedBalance(type, balanceRaw),
         currency: oneOf(body.currency, SUPPORTED_CURRENCIES, 'currency') ?? 'IDR',
         is_default: body.is_default === true,
         description: str(body.description),

@@ -1,4 +1,5 @@
 import type { Transaction } from '@/types/database'
+import { isLiabilityBalance } from '@/lib/liability'
 
 // ---------- greeting ----------
 
@@ -107,16 +108,14 @@ export interface AccountSplit<A extends AccountLike> {
   liabilitiesTotal: number
 }
 
-const LIABILITY_TYPES = new Set(['CREDIT_CARD', 'MORTGAGE'])
-
 const effectiveBalance = (a: AccountLike) => a.currentBalanceInBase ?? a.currentBalance ?? a.balance
 
-/** Liability ⇔ liability-typed account or negative balance (mirrors NetWorthOverview intent). */
+/** Splits by what is owed; an overpaid card counts as an asset. */
 export function splitAccounts<A extends AccountLike>(accounts: A[]): AccountSplit<A> {
   const assets: A[] = []
   const liabilities: A[] = []
   for (const a of accounts) {
-    if (LIABILITY_TYPES.has(a.type) || effectiveBalance(a) < 0) liabilities.push(a)
+    if (isLiabilityBalance(a.type, effectiveBalance(a))) liabilities.push(a)
     else assets.push(a)
   }
   return {

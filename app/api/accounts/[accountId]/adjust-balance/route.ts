@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { fetchAllRows } from '@/lib/supabase/fetch-all'
+import { statedBalance } from '@/lib/liability'
 import { getExchangeRate } from '@/lib/exchange-rate'
 import { calculateAccountBalanceAtDate } from '@/lib/net-worth-utils'
 import { buildAdjustmentPayload, computeAdjustmentDelta } from '@/lib/adjustment-transaction'
@@ -59,10 +61,10 @@ export async function POST(request: NextRequest, context: RouteParams) {
   try {
     const { accountId } = await context.params
     const body = await request.json()
-    const { new_balance, note, adjustment_date } = body
+    const { new_balance: enteredBalance, note, adjustment_date } = body
 
     // Validate input
-    if (typeof new_balance !== 'number' || !isFinite(new_balance)) {
+    if (typeof enteredBalance !== 'number' || !isFinite(enteredBalance)) {
       return NextResponse.json(
         { error: 'new_balance must be a finite number' },
         { status: 400 }
@@ -90,6 +92,8 @@ export async function POST(request: NextRequest, context: RouteParams) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
 
+    const new_balance = statedBalance(account.type, enteredBalance)
+
     // Investment-account balances are owned by the holdings trigger (5.0); manual
     // adjustment would be silently overwritten by the next holding change.
     if (account.type === 'INVESTMENT') {
@@ -107,11 +111,13 @@ export async function POST(request: NextRequest, context: RouteParams) {
 
     // Fetch ALL transactions for this account to compute the true current balance.
     // Include both outbound (account_id) and inbound transfers (to_account_id).
-    const { data: accountTxns, error: txError } = await supabase
+    const { data: accountTxns, error: txError } = await fetchAllRows((from, to) => supabase
       .from('transactions')
       .select('amount, type, date, account_id, to_account_id, currency')
       .eq('user_id', user.id)
       .or(`account_id.eq.${accountId},to_account_id.eq.${accountId}`)
+      .order('id')
+      .range(from, to))
 
     if (txError) {
       console.error('Error fetching transactions:', txError)
